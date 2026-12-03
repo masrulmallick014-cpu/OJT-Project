@@ -77,19 +77,10 @@ they ticked. Company averages are hidden until at least **5** people opt in.
 
 ```bash
 npm test                   # app checks: 11 suites (compile, onboarding, health math, privacy, reminders...)
-npm run server:test        # API tests against a real temporary MongoDB (21 tests)
+npm run server:test        # API tests against a real temporary MongoDB (23 tests)
 npm run test:contract      # the app's own client code against the real server
 npm run test:all           # all three
 ```
-
-## 5. Documentation
-
-| File | What's inside |
-|---|---|
-| `LEARNING_GUIDE.md` | Hinglish walkthrough of every feature with diagrams, code and API examples |
-| `CODEBASE_ANALYSIS.md` | Architecture, folders, data flow, tech debt, security notes |
-| `REAL_WORLD_RESEARCH.md` | How production apps / official docs solve the same problems, with sources |
-| `FINAL_REPORT.md` | Everything that was changed, tested and what is still pending |
 
 ---
 

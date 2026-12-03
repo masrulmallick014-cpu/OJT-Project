@@ -46,3 +46,10 @@ Thumbs.db
 
 # local screenshots and test browser profile
 extra-duty/
+
+# my own notes (kept on this PC only)
+CODEBASE_ANALYSIS.md
+FINAL_REPORT.md
+LEARNING_GUIDE.md
+REAL_WORLD_RESEARCH.md
+UI_CHANGES_EXPLAINED.md
