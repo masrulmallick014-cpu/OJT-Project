@@ -31,8 +31,8 @@ export const HealthPermissionsScreen = () => {
       key: 'steps_motion',
       icon: 'steps',
       title: 'Step Counter & Motion Sensor',
-      whatIsRead: 'Reads your daily step count and walking cadence from your phone.',
-      whyNeeded: 'Updates your daily step goal automatically while you walk.',
+      whatIsRead: 'Steps and walking pace.',
+      whyNeeded: 'Counts your steps for you.',
       status:
         permissions.pedometer === 'GRANTED' || permissions.activityRecognition === 'GRANTED'
           ? 'GRANTED'
@@ -47,8 +47,8 @@ export const HealthPermissionsScreen = () => {
         Platform.OS === 'ios'
           ? 'Apple Health · Steps & Active Calories (Optional)'
           : 'Google Health Connect · Steps & Calories (Optional)',
-      whatIsRead: 'Reads step totals, walking distance, and active calories burned.',
-      whyNeeded: 'Keeps your step goal accurate if you wear a smartwatch without carrying your phone.',
+      whatIsRead: 'Steps, distance, calories.',
+      whyNeeded: 'Counts steps from your watch too.',
       status: permissions.steps,
     },
     {
@@ -58,8 +58,8 @@ export const HealthPermissionsScreen = () => {
         Platform.OS === 'ios'
           ? 'Apple Health · Heart Rate, Sleep & Oxygen (Optional)'
           : 'Google Health Connect · Heart Rate, Sleep & Oxygen (Optional)',
-      whatIsRead: 'Reads heart rate (BPM), sleep duration, and blood oxygen (SpO2) if recorded.',
-      whyNeeded: 'Shows your personal recovery summary on Home. Never shared with HR unless you opt in.',
+      whatIsRead: 'Heart rate, sleep, blood oxygen.',
+      whyNeeded: 'Shows them to you. HR never sees them unless you say yes.',
       status:
         permissions.heartRate === 'GRANTED' || permissions.sleep === 'GRANTED'
           ? 'GRANTED'
@@ -67,7 +67,7 @@ export const HealthPermissionsScreen = () => {
     },
   ];
 
-  // Request OS permissions ONLY when the user explicitly taps the button
+  // only ask for permissions after the user taps the button
   const handleGrantPermissionsPress = async () => {
     setRequesting(true);
     try {
@@ -133,18 +133,16 @@ export const HealthPermissionsScreen = () => {
       showsVerticalScrollIndicator={false}
     >
       <View style={styles.stepPill}>
-        <Text style={styles.stepPillText}>STEP 1 OF 3 · HEALTH &amp; ACTIVITY ACCESS</Text>
+        <Text style={styles.stepPillText}>STEP 1 OF 3 · HEALTH</Text>
       </View>
 
       <Text style={styles.title}>Choose your health data access</Text>
       <Text style={styles.subtitle}>
-        PulseCorp can read your steps and optional smartwatch readings to show your daily
-        progress. We never open system permission prompts without your permission, and you can
-        use the app with manual logging if you prefer not to connect sensors.
+        🚶 Steps · ⌚ Watch (optional). You can skip this and log by hand.
       </Text>
 
       <View style={styles.matrixCard}>
-        <Text style={styles.matrixHeader}>WHAT DATA IS READ &amp; WHY</Text>
+        <Text style={styles.matrixHeader}>WHAT WE READ &amp; WHY</Text>
         {plainExplanationItems.map((item) => (
           <View key={item.key} style={styles.permRow}>
             <View style={styles.permTopRow}>
@@ -157,11 +155,11 @@ export const HealthPermissionsScreen = () => {
               {renderStatusPill(item.status)}
             </View>
             <Text style={styles.permDetail}>
-              <Text style={styles.permDetailBold}>What is read: </Text>
+              <Text style={styles.permDetailBold}>📖 Reads: </Text>
               {item.whatIsRead}
             </Text>
             <Text style={styles.permDetail}>
-              <Text style={styles.permDetailBold}>Why: </Text>
+              <Text style={styles.permDetailBold}>💡 Why: </Text>
               {item.whyNeeded}
             </Text>
           </View>
@@ -171,12 +169,10 @@ export const HealthPermissionsScreen = () => {
       <View style={styles.privacyReassuranceBox}>
         <Icon name="shield" size={16} color={colors.primary} />
         <Text style={styles.privacyReassuranceText}>
-          Your health data stays private by default. Sharing with HR is turned OFF unless you
-          explicitly opt in later from your Profile.
+          🔒 Private by default. HR sharing is OFF (change it in ⚙️ Settings).
         </Text>
       </View>
 
-      {/* Primary Action: Request OS permissions only after user tap, or Continue if already checked */}
       {!hasRequestedOnce && !anyPermissionGranted ? (
         <TouchableOpacity
           style={styles.primaryBtn}
@@ -208,7 +204,6 @@ export const HealthPermissionsScreen = () => {
         </TouchableOpacity>
       )}
 
-      {/* Secondary Action: Re-check permissions or Skip and continue with limited/manual features */}
       {hasRequestedOnce || anyPermissionGranted ? (
         <TouchableOpacity
           style={styles.secondaryBtn}
@@ -253,7 +248,7 @@ const styles = StyleSheet.create({
   },
   stepPill: {
     alignSelf: 'flex-start',
-    backgroundColor: '#DFECE2',
+    backgroundColor: '#E0D2F9',
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 999,
@@ -283,20 +278,20 @@ const styles = StyleSheet.create({
     borderRadius: 20,
     padding: 16,
     borderWidth: 1,
-    borderColor: '#EFECE6',
+    borderColor: '#EBEBEF',
     marginBottom: 14,
   },
   matrixHeader: {
     fontSize: 11,
     fontWeight: '700',
-    color: '#5C645E',
+    color: '#5E5E6B',
     letterSpacing: 0.8,
     marginBottom: 8,
   },
   permRow: {
     paddingVertical: 12,
     borderBottomWidth: 1,
-    borderBottomColor: '#F2EFE9',
+    borderBottomColor: '#EEEEF2',
   },
   permTopRow: {
     flexDirection: 'row',
@@ -308,7 +303,7 @@ const styles = StyleSheet.create({
     width: 36,
     height: 36,
     borderRadius: 18,
-    backgroundColor: '#EBF3EC',
+    backgroundColor: '#ECE3FB',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -333,36 +328,36 @@ const styles = StyleSheet.create({
     borderRadius: 999,
   },
   statusBadgeGranted: {
-    backgroundColor: '#DFECE2',
+    backgroundColor: '#E0D2F9',
   },
   statusBadgeDenied: {
     backgroundColor: '#FCE8E8',
   },
   statusBadgeUninitialized: {
-    backgroundColor: '#F3F0EA',
+    backgroundColor: '#EFEFF3',
   },
   statusBadgeText: {
     fontSize: 11,
     fontWeight: '700',
   },
   statusTextGranted: {
-    color: '#1E3A2F',
+    color: '#3C1B74',
   },
   statusTextDenied: {
     color: '#9E3333',
   },
   statusTextUninitialized: {
-    color: '#5C645E',
+    color: '#5E5E6B',
   },
   privacyReassuranceBox: {
     flexDirection: 'row',
     alignItems: 'flex-start',
     gap: 10,
-    backgroundColor: '#EBF3EC',
+    backgroundColor: '#ECE3FB',
     borderRadius: 14,
     padding: 12,
     borderWidth: 1,
-    borderColor: '#CBE0CF',
+    borderColor: '#E0D2F9',
     marginBottom: 16,
   },
   privacyReassuranceText: {
@@ -392,7 +387,7 @@ const styles = StyleSheet.create({
     minHeight: 48,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#EBF3EC',
+    backgroundColor: '#ECE3FB',
     borderRadius: 14,
     paddingVertical: 12,
     paddingHorizontal: 16,
@@ -407,7 +402,7 @@ const styles = StyleSheet.create({
     minHeight: 48,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#EFECE6',
+    backgroundColor: '#EBEBEF',
     borderRadius: 14,
     paddingVertical: 12,
     paddingHorizontal: 16,

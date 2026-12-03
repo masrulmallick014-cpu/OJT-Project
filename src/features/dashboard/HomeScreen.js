@@ -14,6 +14,7 @@ import { useWellness } from '../../context/WellnessContext';
 import { colors } from '../../theme/colors';
 import { Icon, BloomingFlowerIllustration } from '../../components/common/Icon';
 import { ProgressRing } from '../../components/common/ProgressRing';
+import { weeklySuggestion } from '../../utils/weeklySummary';
 import {
   triggerHapticImpact,
   triggerHapticNotification,
@@ -21,10 +22,10 @@ import {
 } from '../../utils/haptics';
 
 const FOCUS_OPTIONS = [
-  { key: 'balanced', label: 'Balanced Workday' },
-  { key: 'calm', label: 'Calm & Stress Reset' },
-  { key: 'movement', label: 'Daily Movement' },
-  { key: 'hydration', label: 'Steady Hydration' },
+  { key: 'balanced', label: '⚖️ Balanced' },
+  { key: 'calm', label: '🧘 Calm' },
+  { key: 'movement', label: '🚶 Move' },
+  { key: 'hydration', label: '💧 Water' },
 ];
 
 export const HomeScreen = () => {
@@ -55,19 +56,18 @@ export const HomeScreen = () => {
     selectedWinningActivity,
     walkingCompetition,
     toggleJoinWellnessActivity,
+    weeklySummary,
   } = useWellness();
 
   const [quickToast, setQuickToast] = useState(null);
   const [customizeModalVisible, setCustomizeModalVisible] = useState(false);
 
-  // Interactive 2-Minute Guided Breathing Modal
   const [calmModalVisible, setCalmModalVisible] = useState(false);
   const [breathRunning, setBreathRunning] = useState(true);
   const [breathSecondsLeft, setBreathSecondsLeft] = useState(120);
   const [breathPhase, setBreathPhase] = useState('Inhale (4s)');
   const [breathCompletedSummary, setBreathCompletedSummary] = useState(false);
 
-  // Join / Log a Walk Modal
   const [walkModalVisible, setWalkModalVisible] = useState(false);
 
   const firstName = (userProfile?.fullName || employee.name || 'Friend').split(' ')[0];
@@ -116,7 +116,7 @@ export const HomeScreen = () => {
   const handleLogWater = async () => {
     await triggerHapticSelection();
     addWaterIntake(250);
-    showToast('Added 250 ml of water. Nice hydration break!');
+    showToast('+250 ml water');
   };
 
   const handleStartBreathing = async () => {
@@ -131,18 +131,18 @@ export const HomeScreen = () => {
     await triggerHapticNotification();
     logWorkoutActivity('Walking', minutes);
     setWalkModalVisible(false);
-    showToast(`Logged a ${minutes}-minute walk!`);
+    showToast(`${minutes}-min walk logged`);
   };
 
   const handleRefreshReadings = async () => {
     if (healthSyncPaused) {
       togglePauseHealthSync();
-      showToast('Resumed health sensor sync.');
+      showToast('Sync on');
       return;
     }
     await triggerHapticImpact();
     await forceSyncNow();
-    showToast('Checked device sensors and health store.');
+    showToast('Updated');
   };
 
   const toggleVisibleMetric = (metricKey) => {
@@ -154,15 +154,16 @@ export const HomeScreen = () => {
     });
   };
 
-  // Derive ONE Clear Recommended Action based on user's chosen Wellness Focus & current progress
+  // pick one suggestion based on focus and progress
   const getRecommendedAction = () => {
     if (activeFocus === 'calm' || (activeFocus === 'balanced' && mindfulMinutes === 0)) {
       return {
-        eyebrow: 'RECOMMENDED NEXT STEP · CALM FOCUS',
-        title: 'Take a 2-minute breathing reset',
-        subtitle:
-          'A short 4-4-4 breathing pause helps lower workday tension before your next task.',
-        ctaLabel: 'Start 2-Min Breathing',
+        icon: 'lotus',
+        tint: colors.primaryGlow,
+        bg: colors.primarySoftBg,
+        title: '2-min breathing',
+        subtitle: 'Calm down before your next task',
+        ctaLabel: 'Start',
         onPress: handleStartBreathing,
       };
     }
@@ -171,57 +172,55 @@ export const HomeScreen = () => {
       (activeFocus === 'balanced' && hydration.glassesCount < 3)
     ) {
       return {
-        eyebrow: 'RECOMMENDED NEXT STEP · HYDRATION',
-        title: 'Drink a glass of water (+250 ml)',
-        subtitle: `You have logged ${hydration.glassesCount} glasses (${hydration.currentMl} ml) today.`,
-        ctaLabel: 'Log +250 ml Water',
+        icon: 'droplet',
+        tint: colors.cyan,
+        bg: '#E6FAFD',
+        title: 'Drink water',
+        subtitle: `${hydration.glassesCount} glasses today`,
+        ctaLabel: '+250 ml',
         onPress: handleLogWater,
       };
     }
     return {
-      eyebrow: 'RECOMMENDED NEXT STEP · MOVEMENT',
-      title: 'Take a 10-minute walk or stretch break',
-      subtitle:
-        'Stepping away from your desk for a short walk boosts circulation and focus.',
-      ctaLabel: 'Log a Short Walk',
+      icon: 'steps',
+      tint: colors.link,
+      bg: '#EEF0FF',
+      title: '10-min walk',
+      subtitle: 'Move a little, focus better',
+      ctaLabel: 'Log walk',
       onPress: () => setWalkModalVisible(true),
     };
   };
 
   const recommended = getRecommendedAction();
 
-  // Derive ONE Gentle Weekly Suggestion from user-allowed data
-  const gentleSuggestion =
-    mindfulMinutes === 0
-      ? 'Gentle suggestion: Try a 1- or 2-minute breathing pause between afternoon meetings.'
-      : hydration.glassesCount < 4
-      ? 'Gentle suggestion: Keep a water bottle on your desk for an easy mid-day refill.'
-      : 'Gentle suggestion: You’re building a steady rhythm—remember that rest days are just as valuable as active days.';
+  // tip based on the last 7 days
+  const gentleSuggestion = weeklySuggestion(weeklySummary);
 
-  // Determine clear, truthful status labels for steps and wearable readings
+  // labels for steps and watch readings
   const perms = liveDiagnostics.permissions;
   const stepPermissionNeeded =
     perms.pedometer === 'DENIED' && perms.steps === 'DENIED';
   const stepSensorActive =
     !healthSyncPaused && liveDiagnostics.sensorStatus === 'LIVE_PEDOMETER_STREAMING';
   const lastUpdatedLabel = metrics.lastSyncedAt
-    ? `Last updated ${new Date(metrics.lastSyncedAt).toLocaleTimeString([], {
+    ? `Updated ${new Date(metrics.lastSyncedAt).toLocaleTimeString([], {
         hour: '2-digit',
         minute: '2-digit',
       })}`
-    : 'No reading yet today';
+    : 'No data yet';
 
   const stepStatusLabel = healthSyncPaused
-    ? 'Health sync paused by you — manual logging active'
+    ? 'Sync paused'
     : isSyncing
-    ? 'Checking sensors...'
+    ? 'Checking…'
     : syncState === 'failed'
-    ? 'Could not read health store — tap Refresh to retry'
+    ? "Couldn't read. Tap Refresh"
     : stepPermissionNeeded
-    ? 'Sensor permission off — manual walk logging active'
+    ? 'Sensor off · log by hand'
     : stepSensorActive
-    ? 'Device step sensor active'
-    : 'Source: Manual logs & device pedometer';
+    ? 'Live'
+    : 'Phone + manual';
 
   const hrStatusLabel = metrics.heartRate.hasReading
     ? `${metrics.heartRate.currentBpm} BPM`
@@ -248,7 +247,6 @@ export const HomeScreen = () => {
           </View>
         )}
 
-        {/* 1. Friendly Greeting Header + Customize Today Button */}
         <View style={styles.greetingSection}>
           <View style={styles.greetingTitleRow}>
             <View style={{ flex: 1 }}>
@@ -260,7 +258,7 @@ export const HomeScreen = () => {
                 onPress={async () => {
                   await triggerHapticSelection();
                   refreshQuote();
-                  showToast('Refreshed daily thought.');
+                  showToast('New quote');
                 }}
                 style={styles.sunIconBtn}
                 accessibilityRole="button"
@@ -277,17 +275,24 @@ export const HomeScreen = () => {
                 accessibilityRole="button"
                 accessibilityLabel="Customize Today screen metrics and focus"
               >
-                <Text style={styles.customizePillText}>Customize</Text>
+                <Icon name="grid" size={14} color={colors.textPrimary} />
+                <Text style={styles.customizePillText}>Edit</Text>
               </TouchableOpacity>
             </View>
           </View>
         </View>
 
-        {/* 2. ONE Clear Recommended Action Card */}
         <View style={styles.recommendedCard}>
-          <Text style={styles.recommendedEyebrow}>{recommended.eyebrow}</Text>
-          <Text style={styles.recommendedTitle}>{recommended.title}</Text>
-          <Text style={styles.recommendedSub}>{recommended.subtitle}</Text>
+          <Text style={styles.recommendedEyebrow}>NEXT STEP</Text>
+          <View style={styles.recommendedRow}>
+            <View style={[styles.recommendedIcon, { backgroundColor: recommended.bg }]}>
+              <Icon name={recommended.icon} size={28} color={recommended.tint} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.recommendedTitle}>{recommended.title}</Text>
+              <Text style={styles.recommendedSub}>{recommended.subtitle}</Text>
+            </View>
+          </View>
           <TouchableOpacity
             style={styles.recommendedPrimaryBtn}
             onPress={recommended.onPress}
@@ -299,18 +304,17 @@ export const HomeScreen = () => {
           </TouchableOpacity>
         </View>
 
-        {/* 3. Daily Walking Goal Progress (if visible) */}
         {visibleMetrics.steps && (
           <LinearGradient
-            colors={['#DFECE2', '#EBF3EC', '#F4F8F4']}
+            colors={['#E0D2F9', '#ECE3FB', '#F4F0FC']}
             start={{ x: 0, y: 0 }}
             end={{ x: 1, y: 1 }}
             style={styles.primaryGoalCard}
           >
             <View style={styles.goalCardHeader}>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.goalEyebrow}>DAILY MOVEMENT GOAL</Text>
-                <Text style={styles.goalTitle}>Walking &amp; Active Minutes</Text>
+              <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <Icon name="steps" size={22} color={colors.primary} />
+                <Text style={styles.goalTitle}>Steps</Text>
               </View>
               <TouchableOpacity
                 style={styles.refreshPillBtn}
@@ -329,7 +333,7 @@ export const HomeScreen = () => {
                   <>
                     <Icon name="refresh" size={14} color={colors.primary} />
                     <Text style={styles.refreshPillText}>
-                      {healthSyncPaused ? 'Resume Sync' : 'Refresh'}
+                      {healthSyncPaused ? 'Resume' : 'Refresh'}
                     </Text>
                   </>
                 )}
@@ -342,8 +346,8 @@ export const HomeScreen = () => {
                 strokeWidth={10}
                 progress={metrics.steps.percentage}
                 color={colors.primary}
-                gradientColors={['#1E3A2F', '#4A7C59']}
-                trackColor="#D0E0D3"
+                gradientColors={['#3C1B74', '#7536E2']}
+                trackColor="#E1D4F7"
               >
                 <View style={styles.ringCenter}>
                   <Text style={styles.ringPct}>{metrics.steps.percentage}%</Text>
@@ -355,18 +359,21 @@ export const HomeScreen = () => {
                   {metrics.steps.current.toLocaleString()}
                 </Text>
                 <Text style={styles.goalTargetText}>
-                  of {metrics.steps.goal.toLocaleString()} steps goal
+                  of {metrics.steps.goal.toLocaleString()}
                 </Text>
-                <Text style={styles.goalMetaText}>
-                  {metrics.steps.activeMinutes || Math.round(metrics.steps.current / 100)} active
-                  mins · {metrics.steps.distanceKm} km
-                </Text>
+                <View style={styles.goalMetaRow}>
+                  <Icon name="clock" size={13} color={colors.textSecondary} />
+                  <Text style={styles.goalMetaText}>
+                    ~{metrics.steps.activeMinutes || Math.round(metrics.steps.current / 100)} min
+                  </Text>
+                  <Icon name="arrowRight" size={13} color={colors.textSecondary} />
+                  <Text style={styles.goalMetaText}>{metrics.steps.distanceKm} km</Text>
+                </View>
               </View>
             </View>
 
-            {/* Quick Achievable Goal Presets */}
             <View style={styles.goalPresetRow}>
-              <Text style={styles.goalPresetLabel}>Goal:</Text>
+              <Icon name="trophy" size={16} color={colors.textSecondary} />
               {[6000, 8000, 10000].map((target) => {
                 const active = metrics.steps.goal === target;
                 return (
@@ -376,7 +383,7 @@ export const HomeScreen = () => {
                     onPress={async () => {
                       await triggerHapticSelection();
                       setStepGoal(target);
-                      showToast(`Daily step goal set to ${target.toLocaleString()} steps.`);
+                      showToast(`Goal: ${target.toLocaleString()} steps`);
                     }}
                     accessibilityRole="button"
                     accessibilityLabel={`Set daily step goal to ${target} steps`}
@@ -412,7 +419,6 @@ export const HomeScreen = () => {
           </LinearGradient>
         )}
 
-        {/* 4. Quick Actions */}
         <Text style={styles.sectionHeaderLabel}>QUICK ACTIONS</Text>
         <View style={styles.quickActionsCol}>
           {visibleMetrics.hydration && (
@@ -423,14 +429,13 @@ export const HomeScreen = () => {
               accessibilityRole="button"
               accessibilityLabel={`Log 250 milliliters of water. Current total ${hydration.currentMl} of ${hydration.goalMl} milliliters`}
             >
-              <View style={[styles.quickActionIconBox, { backgroundColor: '#E4F2EF' }]}>
-                <Icon name="oxygen" size={20} color="#246358" />
+              <View style={[styles.quickActionIconBox, { backgroundColor: '#E6FAFD' }]}>
+                <Icon name="droplet" size={20} color={colors.cyan} />
               </View>
               <View style={{ flex: 1 }}>
-                <Text style={styles.quickActionTitle}>Log water (+250 ml)</Text>
+                <Text style={styles.quickActionTitle}>Water</Text>
                 <Text style={styles.quickActionSub}>
-                  {hydration.currentMl} / {hydration.goalMl} ml ({hydration.glassesCount} glasses
-                  today)
+                  {hydration.currentMl} / {hydration.goalMl} ml
                 </Text>
               </View>
               <View style={styles.quickActionCtaPill}>
@@ -447,14 +452,12 @@ export const HomeScreen = () => {
               accessibilityRole="button"
               accessibilityLabel="Start 2-minute breathing reset"
             >
-              <View style={[styles.quickActionIconBox, { backgroundColor: '#DFECE2' }]}>
+              <View style={[styles.quickActionIconBox, { backgroundColor: '#E0D2F9' }]}>
                 <Icon name="lotus" size={20} color={colors.primary} />
               </View>
               <View style={{ flex: 1 }}>
-                <Text style={styles.quickActionTitle}>2-minute breathing reset</Text>
-                <Text style={styles.quickActionSub}>
-                  Calm 4-4-4 box breathing ({mindfulMinutes} mindful mins logged)
-                </Text>
+                <Text style={styles.quickActionTitle}>Breathe</Text>
+                <Text style={styles.quickActionSub}>2 min · {mindfulMinutes} min so far</Text>
               </View>
               <Icon name="arrowRight" size={18} color={colors.primary} />
             </TouchableOpacity>
@@ -471,69 +474,71 @@ export const HomeScreen = () => {
             accessibilityLabel="Take a short walk"
           >
             <View style={[styles.quickActionIconBox, { backgroundColor: '#F5EBE1' }]}>
-              <Icon name="steps" size={20} color="#7A5C43" />
+              <Icon name="steps" size={20} color="#AD1F53" />
             </View>
             <View style={{ flex: 1 }}>
-              <Text style={styles.quickActionTitle}>Take a short walk</Text>
-              <Text style={styles.quickActionSub}>
-                Log a 10, 20, or 30-minute walk or join a team break
-              </Text>
+              <Text style={styles.quickActionTitle}>Walk</Text>
+              <Text style={styles.quickActionSub}>10 · 20 · 30 min</Text>
             </View>
             <Icon name="arrowRight" size={18} color={colors.primary} />
           </TouchableOpacity>
         </View>
 
-        {/* 5. Weekly Recap with Personal Progress and One Gentle Suggestion */}
         {visibleMetrics.weeklyRecap && (
           <>
-            <Text style={styles.sectionHeaderLabel}>WEEKLY RECAP &amp; SUGGESTION</Text>
+            <Text style={styles.sectionHeaderLabel}>THIS WEEK</Text>
             <View style={styles.weeklyRecapCard}>
               <View style={styles.weeklyRecapTopRow}>
-                <View style={{ flex: 1 }}>
+                <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  <Icon
+                    name={personalizationPrefs?.showStreaksAndCheckIns !== false ? 'flame' : 'calendar'}
+                    size={20}
+                    color={colors.accentGlow}
+                  />
                   <Text style={styles.weeklyRecapTitle}>
                     {personalizationPrefs?.showStreaksAndCheckIns !== false
-                      ? `${employee.currentStreakDays} Check-In Days Logged`
-                      : 'Your Personal Progress'}
-                  </Text>
-                  <Text style={styles.weeklyRecapSub}>
-                    Missed days are neutral and never reset your progress.
+                      ? `${employee.currentStreakDays} check-ins`
+                      : 'Your week'}
                   </Text>
                 </View>
                 <View style={styles.weeklyBadge}>
-                  <Text style={styles.weeklyBadgeText}>No-Guilt Rhythm</Text>
+                  <Text style={styles.weeklyBadgeText}>No guilt</Text>
                 </View>
               </View>
 
               <View style={styles.weeklyStatsRow}>
-                <View style={styles.weeklyStatItem}>
-                  <Text style={styles.weeklyStatVal}>{hydration.glassesCount}</Text>
-                  <Text style={styles.weeklyStatLabel}>water glasses</Text>
-                </View>
-                <View style={styles.weeklyStatItem}>
-                  <Text style={styles.weeklyStatVal}>{mindfulMinutes}m</Text>
-                  <Text style={styles.weeklyStatLabel}>mindful time</Text>
-                </View>
-                <View style={styles.weeklyStatItem}>
-                  <Text style={styles.weeklyStatVal}>{activityLogs.length}</Text>
-                  <Text style={styles.weeklyStatLabel}>walks &amp; logs</Text>
-                </View>
-                <View style={styles.weeklyStatItem}>
-                  <Text style={styles.weeklyStatVal}>{joinedChallengeIds.length}</Text>
-                  <Text style={styles.weeklyStatLabel}>challenges</Text>
-                </View>
+                {[
+                  { key: 'steps', icon: 'steps', tint: colors.link, value: weeklySummary.totalSteps.toLocaleString(), label: 'steps' },
+                  { key: 'water', icon: 'droplet', tint: colors.cyan, value: weeklySummary.waterGlasses, label: 'glasses' },
+                  { key: 'calm', icon: 'lotus', tint: colors.primaryGlow, value: `${weeklySummary.mindfulMinutes}m`, label: 'calm' },
+                  { key: 'walks', icon: 'sun', tint: colors.accentGlow, value: weeklySummary.walksLogged, label: 'walks' },
+                ].map((s) => (
+                  <View key={s.key} style={styles.weeklyStatItem} accessibilityLabel={`${s.value} ${s.label} this week`}>
+                    <Icon name={s.icon} size={18} color={s.tint} />
+                    <Text style={styles.weeklyStatVal}>{s.value}</Text>
+                    <Text style={styles.weeklyStatLabel}>{s.label}</Text>
+                  </View>
+                ))}
+              </View>
+              <View style={styles.goalMetaRow}>
+                <Icon name="calendar" size={13} color={colors.textSecondary} />
+                <Text style={styles.weeklyRecapSub}>
+                  {weeklySummary.activeDays}/7 active · {weeklySummary.goalDays} at goal
+                </Text>
               </View>
 
               <View style={styles.gentleSuggestionBox}>
+                <Icon name="sparkles" size={16} color={colors.primaryGlow} />
                 <Text style={styles.gentleSuggestionText}>{gentleSuggestion}</Text>
               </View>
             </View>
           </>
         )}
 
-        {/* 6. Optional Wearable Metrics (Hidden by default unless user enables them in Customize) */}
+        {/* watch data (hidden unless turned on) */}
         {(visibleMetrics.heartRate || visibleMetrics.sleep) && (
           <>
-            <Text style={styles.sectionHeaderLabel}>SELECTED WEARABLE READINGS</Text>
+            <Text style={styles.sectionHeaderLabel}>WATCH</Text>
             <View style={styles.readingsGrid}>
               {visibleMetrics.heartRate && (
                 <View style={styles.readingTile}>
@@ -544,8 +549,8 @@ export const HomeScreen = () => {
                   <Text style={styles.readingTileValue}>{hrStatusLabel}</Text>
                   <Text style={styles.readingTileSub}>
                     {metrics.heartRate.hasReading
-                      ? `Resting ${metrics.heartRate.restingBpm} BPM · ${lastUpdatedLabel}`
-                      : 'Source unavailable — connect Health Connect watch to view'}
+                      ? `Resting ${metrics.heartRate.restingBpm} · ${lastUpdatedLabel}`
+                      : 'Connect a watch'}
                   </Text>
                 </View>
               )}
@@ -560,7 +565,7 @@ export const HomeScreen = () => {
                   <Text style={styles.readingTileSub}>
                     {metrics.sleep.hasReading
                       ? `${metrics.sleep.qualityLabel || 'Recorded'} · ${lastUpdatedLabel}`
-                      : 'No sleep session synced today'}
+                      : 'No sleep data today'}
                   </Text>
                 </View>
               )}
@@ -568,18 +573,17 @@ export const HomeScreen = () => {
           </>
         )}
 
-        {/* 7. Team Updates (if visible) */}
         {visibleMetrics.teamUpdates && (
           <>
             <View style={styles.teamUpdatesHeaderRow}>
-              <Text style={styles.sectionHeaderLabel}>TEAM UPDATES</Text>
+              <Text style={styles.sectionHeaderLabel}>TEAM</Text>
               <TouchableOpacity
                 onPress={() => setActiveTab('leaderboard')}
                 style={styles.viewAllBtn}
                 accessibilityRole="button"
                 accessibilityLabel="Open Challenges tab"
               >
-                <Text style={styles.viewAllBtnText}>View Challenges →</Text>
+                <Text style={styles.viewAllBtnText}>See all →</Text>
               </TouchableOpacity>
             </View>
 
@@ -590,13 +594,13 @@ export const HomeScreen = () => {
                 activeOpacity={0.85}
                 accessibilityRole="button"
               >
-                <View style={[styles.updateIconCircle, { backgroundColor: '#DFECE2' }]}>
+                <View style={[styles.updateIconCircle, { backgroundColor: '#E0D2F9' }]}>
                   <Icon name="trophy" size={17} color={colors.primary} />
                 </View>
                 <View style={{ flex: 1 }}>
                   <Text style={styles.teamUpdateTitle}>{walkingCompetition.title}</Text>
                   <Text style={styles.teamUpdateSub}>
-                    Opt-in team challenge · Your steps: {metrics.steps.current.toLocaleString()}
+                    You: {metrics.steps.current.toLocaleString()} steps
                   </Text>
                 </View>
                 <Icon name="chevronRight" size={16} color={colors.textMuted} />
@@ -607,16 +611,13 @@ export const HomeScreen = () => {
               {selectedWinningActivity ? (
                 <View style={styles.teamUpdateRow}>
                   <View style={[styles.updateIconCircle, { backgroundColor: '#F5EBE1' }]}>
-                    <Icon name="calendar" size={17} color="#7A5C43" />
+                    <Icon name="calendar" size={17} color="#AD1F53" />
                   </View>
                   <View style={{ flex: 1 }}>
-                    <Text style={styles.teamUpdateTitle}>
-                      Office Activity: {selectedWinningActivity.title}
-                    </Text>
+                    <Text style={styles.teamUpdateTitle}>{selectedWinningActivity.title}</Text>
                     <Text style={styles.teamUpdateSub}>
                       {selectedWinningActivity.suggestedTime} ·{' '}
-                      {selectedWinningActivity.location} ({selectedWinningActivity.votesCount}{' '}
-                      votes)
+                      {selectedWinningActivity.location} · {selectedWinningActivity.votesCount} votes
                     </Text>
                   </View>
                   <TouchableOpacity
@@ -657,16 +658,11 @@ export const HomeScreen = () => {
                   accessibilityRole="button"
                 >
                   <View style={[styles.updateIconCircle, { backgroundColor: '#F5EBE1' }]}>
-                    <Icon name="plus" size={17} color="#7A5C43" />
+                    <Icon name="plus" size={17} color="#AD1F53" />
                   </View>
                   <View style={{ flex: 1 }}>
-                    <Text style={styles.teamUpdateTitle}>
-                      Propose an office wellness activity
-                    </Text>
-                    <Text style={styles.teamUpdateSub}>
-                      Suggest a group walk, stretch, or mindfulness break (
-                      {proposedActivities.length} active)
-                    </Text>
+                    <Text style={styles.teamUpdateTitle}>Suggest a team break</Text>
+                    <Text style={styles.teamUpdateSub}>{proposedActivities.length} open</Text>
                   </View>
                   <Icon name="chevronRight" size={16} color={colors.textMuted} />
                 </TouchableOpacity>
@@ -676,7 +672,6 @@ export const HomeScreen = () => {
         )}
       </ScrollView>
 
-      {/* MODAL 1: 2-Minute Guided Breathing with Pause, Finish, Exit & Completion Summary */}
       <Modal
         visible={calmModalVisible}
         transparent
@@ -687,11 +682,8 @@ export const HomeScreen = () => {
           <View style={styles.modalCard}>
             <View style={styles.modalHeader}>
               <View style={{ flex: 1 }}>
-                <Text style={styles.modalEyebrow}>GUIDED 4-4-4 BOX BREATHING</Text>
                 <Text style={styles.modalTitle}>
-                  {breathCompletedSummary
-                    ? 'Breathing Pause Complete'
-                    : '2-Minute Breathing Reset'}
+                  {breathCompletedSummary ? 'Well done!' : 'Breathe'}
                 </Text>
               </View>
               <TouchableOpacity
@@ -709,16 +701,13 @@ export const HomeScreen = () => {
                 <View style={styles.breathingAuraOuter}>
                   <BloomingFlowerIllustration size={110} />
                 </View>
-                <Text style={styles.summaryHeadline}>+2 Mindful Minutes Logged</Text>
-                <Text style={styles.summaryBody}>
-                  Taking a short pause helps you return to your workday feeling steady. Your total
-                  mindful time is now {mindfulMinutes} minutes.
-                </Text>
+                <Text style={styles.summaryHeadline}>+2 calm minutes</Text>
+                <Text style={styles.summaryBody}>Total: {mindfulMinutes} min</Text>
                 <TouchableOpacity
                   style={[styles.primaryBtn, { width: '100%', marginTop: 12 }]}
                   onPress={() => {
                     setCalmModalVisible(false);
-                    showToast('Logged 2 mindful minutes.');
+                    showToast('+2 calm minutes');
                   }}
                   accessibilityRole="button"
                 >
@@ -738,10 +727,13 @@ export const HomeScreen = () => {
                     {Math.floor(breathSecondsLeft / 60)}:
                     {String(breathSecondsLeft % 60).padStart(2, '0')}
                   </Text>
-                  <Text style={styles.breathSubHint}>
-                    Breathe in slowly for 4 seconds, hold for 4 seconds, and exhale gently for 4
-                    seconds.
-                  </Text>
+                  <View style={styles.breathStepsRow} accessibilityLabel="Breathe in 4 seconds, hold 4, out 4">
+                    <Text style={styles.breathSubHint}>In 4</Text>
+                    <Icon name="arrowRight" size={14} color={colors.textMuted} />
+                    <Text style={styles.breathSubHint}>Hold 4</Text>
+                    <Icon name="arrowRight" size={14} color={colors.textMuted} />
+                    <Text style={styles.breathSubHint}>Out 4</Text>
+                  </View>
                 </View>
 
                 <View style={styles.modalActionsRow}>
@@ -768,7 +760,7 @@ export const HomeScreen = () => {
                     }}
                     accessibilityRole="button"
                   >
-                    <Text style={styles.primaryBtnText}>Finish &amp; Summary ✓</Text>
+                    <Text style={styles.primaryBtnText}>Finish ✓</Text>
                   </TouchableOpacity>
                 </View>
               </>
@@ -777,7 +769,6 @@ export const HomeScreen = () => {
         </View>
       </Modal>
 
-      {/* MODAL 2: Join / Log a Walk */}
       <Modal
         visible={walkModalVisible}
         transparent
@@ -788,8 +779,7 @@ export const HomeScreen = () => {
           <View style={styles.modalCard}>
             <View style={styles.modalHeader}>
               <View style={{ flex: 1 }}>
-                <Text style={styles.modalEyebrow}>OPT-IN MOVEMENT</Text>
-                <Text style={styles.modalTitle}>Take a Short Walk</Text>
+                <Text style={styles.modalTitle}>Log a walk</Text>
               </View>
               <TouchableOpacity
                 style={styles.closeCircle}
@@ -801,16 +791,11 @@ export const HomeScreen = () => {
               </TouchableOpacity>
             </View>
 
-            <Text style={styles.walkModalDesc}>
-              Log a walk right now to add estimated steps and active minutes to today’s progress,
-              or browse team walking activities.
-            </Text>
-
             <View style={styles.walkQuickBtnsCol}>
               {[
-                { mins: 10, label: 'Log 10-minute walk (~1,050 steps)' },
-                { mins: 20, label: 'Log 20-minute walk (~2,100 steps)' },
-                { mins: 30, label: 'Log 30-minute walk (~3,150 steps)' },
+                { mins: 10, label: '10 min · ~1,050 steps' },
+                { mins: 20, label: '20 min · ~2,100 steps' },
+                { mins: 30, label: '30 min · ~3,150 steps' },
               ].map((item) => (
                 <TouchableOpacity
                   key={item.mins}
@@ -833,14 +818,13 @@ export const HomeScreen = () => {
               accessibilityRole="button"
             >
               <Text style={styles.openMoveModalBtnText}>
-                Browse Team Walks in Mindful Tab →
+                Team walks →
               </Text>
             </TouchableOpacity>
           </View>
         </View>
       </Modal>
 
-      {/* MODAL 3: Customize Today View & Wellness Focus */}
       <Modal
         visible={customizeModalVisible}
         transparent
@@ -850,10 +834,7 @@ export const HomeScreen = () => {
         <View style={styles.modalBackdrop}>
           <View style={styles.modalCard}>
             <View style={styles.modalHeader}>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.modalEyebrow}>PERSONALIZE TODAY</Text>
-                <Text style={styles.modalTitle}>Customize Your Today View</Text>
-              </View>
+              <Text style={[styles.modalTitle, { flex: 1 }]}>Edit Today</Text>
               <TouchableOpacity
                 style={styles.closeCircle}
                 onPress={() => setCustomizeModalVisible(false)}
@@ -864,7 +845,7 @@ export const HomeScreen = () => {
               </TouchableOpacity>
             </View>
 
-            <Text style={styles.customizeLabel}>YOUR WELLNESS FOCUS</Text>
+            <Text style={styles.customizeLabel}>MY FOCUS</Text>
             <View style={styles.focusChipsWrap}>
               {FOCUS_OPTIONS.map((opt) => {
                 const selected = activeFocus === opt.key;
@@ -888,25 +869,25 @@ export const HomeScreen = () => {
               })}
             </View>
 
-            <Text style={[styles.customizeLabel, { marginTop: 12 }]}>
-              SHOW OR HIDE TODAY METRICS
-            </Text>
+            <Text style={[styles.customizeLabel, { marginTop: 12 }]}>SHOW</Text>
             {[
-              { key: 'steps', label: 'Daily Walking & Active Minutes' },
-              { key: 'hydration', label: 'Water & Hydration Action' },
-              { key: 'mindful', label: '2-Minute Breathing Action' },
-              { key: 'weeklyRecap', label: 'Weekly Recap & Gentle Suggestion' },
-              { key: 'heartRate', label: 'Optional Heart Rate Tile' },
-              { key: 'sleep', label: 'Optional Sleep Duration Tile' },
-              { key: 'teamUpdates', label: 'Team Updates Section' },
+              { key: 'steps', icon: 'steps', tint: colors.link, label: 'Steps' },
+              { key: 'hydration', icon: 'droplet', tint: colors.cyan, label: 'Water' },
+              { key: 'mindful', icon: 'lotus', tint: colors.primaryGlow, label: 'Breathing' },
+              { key: 'weeklyRecap', icon: 'calendar', tint: colors.accentGlow, label: 'This week' },
+              { key: 'heartRate', icon: 'heart', tint: colors.heartRate, label: 'Heart rate' },
+              { key: 'sleep', icon: 'sleep', tint: colors.sleep, label: 'Sleep' },
+              { key: 'teamUpdates', icon: 'users', tint: colors.primaryGlow, label: 'Team' },
             ].map((item) => (
               <View key={item.key} style={styles.metricToggleRow}>
+                <Icon name={item.icon} size={18} color={item.tint} />
                 <Text style={styles.metricToggleLabel}>{item.label}</Text>
                 <Switch
                   value={Boolean(visibleMetrics[item.key])}
                   onValueChange={() => toggleVisibleMetric(item.key)}
-                  trackColor={{ false: '#D8D4CC', true: '#4A7C59' }}
+                  trackColor={{ false: '#CFCFDA', true: colors.primaryGlow }}
                   thumbColor="#FFFFFF"
+                  accessibilityLabel={`Show ${item.label}`}
                 />
               </View>
             ))}
@@ -916,7 +897,7 @@ export const HomeScreen = () => {
               onPress={() => setCustomizeModalVisible(false)}
               accessibilityRole="button"
             >
-              <Text style={styles.primaryBtnText}>Save Today Layout</Text>
+              <Text style={styles.primaryBtnText}>Done</Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -939,9 +920,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    backgroundColor: '#E3EFE0',
+    backgroundColor: '#E2D3FC',
     borderWidth: 1,
-    borderColor: '#C5DEC0',
+    borderColor: '#E0D0FB',
     paddingHorizontal: 14,
     paddingVertical: 11,
     borderRadius: 14,
@@ -977,9 +958,11 @@ const styles = StyleSheet.create({
   },
   customizePillBtn: {
     minHeight: 44,
+    flexDirection: 'row',
+    gap: 5,
     paddingHorizontal: 12,
     borderRadius: 999,
-    backgroundColor: '#EFECE6',
+    backgroundColor: '#EBEBEF',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -999,7 +982,7 @@ const styles = StyleSheet.create({
     borderRadius: 22,
     padding: 16,
     borderWidth: 1,
-    borderColor: '#CBE0CF',
+    borderColor: '#E0D2F9',
     marginBottom: 16,
   },
   recommendedEyebrow: {
@@ -1007,6 +990,19 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     letterSpacing: 0.9,
     color: colors.primary,
+  },
+  recommendedRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    marginTop: 8,
+  },
+  recommendedIcon: {
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   recommendedTitle: {
     fontSize: 17,
@@ -1037,7 +1033,7 @@ const styles = StyleSheet.create({
     borderRadius: 24,
     padding: 18,
     borderWidth: 1,
-    borderColor: '#CBE0CF',
+    borderColor: '#E0D2F9',
     marginBottom: 18,
   },
   goalCardHeader: {
@@ -1045,12 +1041,6 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
     marginBottom: 12,
-  },
-  goalEyebrow: {
-    fontSize: 10.5,
-    fontWeight: '700',
-    letterSpacing: 1.0,
-    color: colors.primaryGlow,
   },
   goalTitle: {
     fontSize: 18,
@@ -1068,7 +1058,7 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     borderRadius: 999,
     borderWidth: 1,
-    borderColor: '#CBE0CF',
+    borderColor: '#E0D2F9',
   },
   refreshPillText: {
     fontSize: 12,
@@ -1105,11 +1095,17 @@ const styles = StyleSheet.create({
     color: colors.textSecondary,
     marginTop: 2,
   },
+  goalMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    marginTop: 4,
+  },
   goalMetaText: {
     fontSize: 12.5,
     color: colors.primary,
     fontWeight: '600',
-    marginTop: 4,
+    marginRight: 6,
   },
   goalPresetRow: {
     flexDirection: 'row',
@@ -1117,18 +1113,13 @@ const styles = StyleSheet.create({
     gap: 8,
     marginBottom: 12,
   },
-  goalPresetLabel: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: colors.textSecondary,
-  },
   goalPresetChip: {
     minHeight: 36,
     paddingHorizontal: 12,
     borderRadius: 999,
     backgroundColor: 'rgba(255,255,255,0.75)',
     borderWidth: 1,
-    borderColor: '#CBE0CF',
+    borderColor: '#E0D2F9',
     justifyContent: 'center',
     alignItems: 'center',
   },
@@ -1168,7 +1159,7 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '700',
     letterSpacing: 0.9,
-    color: '#5C645E',
+    color: '#5E5E6B',
     marginBottom: 10,
   },
   quickActionsCol: {
@@ -1205,7 +1196,7 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   quickActionCtaPill: {
-    backgroundColor: '#DFECE2',
+    backgroundColor: '#E0D2F9',
     paddingHorizontal: 10,
     paddingVertical: 6,
     borderRadius: 999,
@@ -1242,7 +1233,7 @@ const styles = StyleSheet.create({
     lineHeight: 17,
   },
   weeklyBadge: {
-    backgroundColor: '#EBF3EC',
+    backgroundColor: '#ECE3FB',
     paddingHorizontal: 10,
     paddingVertical: 4,
     borderRadius: 999,
@@ -1254,16 +1245,17 @@ const styles = StyleSheet.create({
   },
   weeklyStatsRow: {
     flexDirection: 'row',
-    backgroundColor: '#FAF9F5',
+    backgroundColor: '#F9F9FB',
     borderRadius: 14,
     paddingVertical: 10,
     paddingHorizontal: 8,
     borderWidth: 1,
-    borderColor: '#ECE9E0',
+    borderColor: '#E6E6EB',
     justifyContent: 'space-around',
   },
   weeklyStatItem: {
     alignItems: 'center',
+    gap: 2,
   },
   weeklyStatVal: {
     fontSize: 16,
@@ -1276,13 +1268,17 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   gentleSuggestionBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
     marginTop: 10,
-    backgroundColor: '#EBF3EC',
+    backgroundColor: '#ECE3FB',
     borderRadius: 12,
     padding: 10,
   },
   gentleSuggestionText: {
-    fontSize: 12,
+    flex: 1,
+    fontSize: 13,
     color: colors.primary,
     fontWeight: '600',
     lineHeight: 17,
@@ -1374,7 +1370,7 @@ const styles = StyleSheet.create({
   },
   rowDivider: {
     height: 1,
-    backgroundColor: '#EFECE6',
+    backgroundColor: '#EBEBEF',
     marginVertical: 10,
   },
   miniJoinBtn: {
@@ -1382,9 +1378,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 8,
     borderRadius: 10,
-    backgroundColor: '#FAF9F5',
+    backgroundColor: '#F9F9FB',
     borderWidth: 1,
-    borderColor: '#D8D4CC',
+    borderColor: '#CFCFDA',
     justifyContent: 'center',
   },
   miniJoinBtnActive: {
@@ -1413,19 +1409,13 @@ const styles = StyleSheet.create({
     borderRadius: 28,
     padding: 22,
     borderWidth: 1,
-    borderColor: '#E5E1D8',
+    borderColor: '#DDDDE5',
   },
   modalHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
     marginBottom: 12,
-  },
-  modalEyebrow: {
-    fontSize: 10,
-    fontWeight: '700',
-    letterSpacing: 1.0,
-    color: colors.primaryGlow,
   },
   modalTitle: {
     fontSize: 19,
@@ -1437,7 +1427,7 @@ const styles = StyleSheet.create({
     width: 48,
     height: 48,
     borderRadius: 24,
-    backgroundColor: '#EFECE6',
+    backgroundColor: '#EBEBEF',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1449,7 +1439,7 @@ const styles = StyleSheet.create({
     width: 148,
     height: 148,
     borderRadius: 74,
-    backgroundColor: '#E8F2EA',
+    backgroundColor: '#E9DFFB',
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: 12,
@@ -1465,12 +1455,16 @@ const styles = StyleSheet.create({
     color: colors.textPrimary,
     marginVertical: 4,
   },
+  breathStepsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 6,
+  },
   breathSubHint: {
-    fontSize: 12.5,
+    fontSize: 14,
+    fontWeight: '700',
     color: colors.textSecondary,
-    textAlign: 'center',
-    lineHeight: 18,
-    marginTop: 4,
   },
   summaryBox: {
     alignItems: 'center',
@@ -1496,7 +1490,7 @@ const styles = StyleSheet.create({
   secondaryBtn: {
     flex: 1,
     minHeight: 48,
-    backgroundColor: '#EFECE6',
+    backgroundColor: '#EBEBEF',
     borderRadius: 14,
     alignItems: 'center',
     justifyContent: 'center',
@@ -1519,12 +1513,6 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: '#FFFFFF',
   },
-  walkModalDesc: {
-    fontSize: 13,
-    color: colors.textSecondary,
-    lineHeight: 19,
-    marginBottom: 14,
-  },
   walkQuickBtnsCol: {
     gap: 10,
     marginBottom: 14,
@@ -1536,7 +1524,7 @@ const styles = StyleSheet.create({
     gap: 10,
     backgroundColor: '#FFFFFF',
     borderWidth: 1,
-    borderColor: '#DCE5DC',
+    borderColor: '#E2D7F4',
     borderRadius: 14,
     paddingHorizontal: 14,
   },
@@ -1547,7 +1535,7 @@ const styles = StyleSheet.create({
   },
   openMoveModalBtn: {
     minHeight: 48,
-    backgroundColor: '#DFECE2',
+    backgroundColor: '#E0D2F9',
     borderRadius: 14,
     alignItems: 'center',
     justifyContent: 'center',
@@ -1593,11 +1581,11 @@ const styles = StyleSheet.create({
   },
   metricToggleRow: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
+    gap: 10,
     alignItems: 'center',
     paddingVertical: 6,
     borderBottomWidth: 1,
-    borderBottomColor: '#EFECE6',
+    borderBottomColor: '#EBEBEF',
   },
   metricToggleLabel: {
     fontSize: 13,

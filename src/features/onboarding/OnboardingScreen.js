@@ -17,6 +17,7 @@ import {
   calculateStrideLengthMeters,
 } from '../../services/healthService';
 import { Icon } from '../../components/common/Icon';
+import { Avatar } from '../../components/common/Avatar';
 import { triggerHapticSelection, triggerHapticNotification } from '../../utils/haptics';
 
 const DEPARTMENTS = [
@@ -30,7 +31,15 @@ const DEPARTMENTS = [
 ];
 
 export const OnboardingScreen = () => {
-  const { userProfile, saveBiometricOnboarding } = useWellness();
+  const { userProfile, saveBodyInfo, updateProfilePhoto } = useWellness();
+  const [photoMessage, setPhotoMessage] = useState(null);
+
+  const handleAddPhoto = async () => {
+    await triggerHapticSelection();
+    const res = await updateProfilePhoto('library');
+    if (res?.cancelled) return;
+    setPhotoMessage(res?.ok ? 'Looking good!' : res?.error || 'Could not add the photo.');
+  };
 
   const [fullName, setFullName] = useState(userProfile?.fullName || '');
   const [heightInput, setHeightInput] = useState(
@@ -67,7 +76,7 @@ export const OnboardingScreen = () => {
     };
   }, [parsedHeight, parsedWeight, parsedAge, gender]);
 
-  const handleSaveBiometrics = async () => {
+  const handleSaveBodyInfo = async () => {
     setErrorMessage(null);
     if (!fullName.trim() || fullName.trim().length < 2) {
       setErrorMessage('Please enter your full name.');
@@ -91,7 +100,7 @@ export const OnboardingScreen = () => {
     }
 
     await triggerHapticSelection();
-    await saveBiometricOnboarding({
+    await saveBodyInfo({
       fullName: fullName.trim(),
       heightCm: parsedHeight,
       weightKg: parsedWeight,
@@ -118,13 +127,26 @@ export const OnboardingScreen = () => {
           <Text style={styles.stepPillText}>STEP 2 OF 3 · PROFILE &amp; BODY INFO</Text>
         </View>
 
+        <View style={styles.photoRow}>
+          <Avatar
+            name={fullName || userProfile?.email}
+            photoUrl={userProfile?.photoUrl}
+            size={84}
+            ring="story"
+            onPress={handleAddPhoto}
+            onEdit={handleAddPhoto}
+          />
+          <View style={{ flex: 1 }}>
+            <Text style={styles.photoTitle}>{userProfile?.photoUrl ? 'Nice photo!' : 'Add a profile photo'}</Text>
+            <Text style={styles.photoSub}>{photoMessage || 'Optional · shown on posts and chat'}</Text>
+          </View>
+        </View>
+
         <Text style={styles.title}>Tell us a bit about you</Text>
         <Text style={styles.subtitle}>
-          Your height, weight, age, and gender are used locally on this device to estimate your
-          walking stride length and daily energy burn.
+          📏 Helps us guess your step length and calories.
         </Text>
 
-        {/* Live Computed Estimate Preview Card */}
         <View style={styles.physicsPreviewCard}>
           <View style={styles.physicsMetricBox}>
             <Text style={styles.physicsMetricLabel}>EST. STRIDE</Text>
@@ -277,7 +299,7 @@ export const OnboardingScreen = () => {
 
           <TouchableOpacity
             style={styles.submitBtn}
-            onPress={handleSaveBiometrics}
+            onPress={handleSaveBodyInfo}
             activeOpacity={0.85}
             accessibilityRole="button"
             accessibilityLabel="Save profile info and continue to Step 3: Company Workspace"
@@ -307,7 +329,7 @@ const styles = StyleSheet.create({
   },
   stepPill: {
     alignSelf: 'flex-start',
-    backgroundColor: '#DFECE2',
+    backgroundColor: '#E0D2F9',
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 999,
@@ -334,13 +356,13 @@ const styles = StyleSheet.create({
   },
   physicsPreviewCard: {
     flexDirection: 'row',
-    backgroundColor: '#DFECE2',
+    backgroundColor: '#E0D2F9',
     borderRadius: 18,
     paddingVertical: 14,
     paddingHorizontal: 10,
     marginBottom: 16,
     borderWidth: 1,
-    borderColor: '#C8DEC9',
+    borderColor: '#E0D2F9',
     alignItems: 'center',
     justifyContent: 'space-around',
   },
@@ -351,7 +373,7 @@ const styles = StyleSheet.create({
   physicsMetricLabel: {
     fontSize: 10,
     fontWeight: '700',
-    color: '#3A5A46',
+    color: '#48218D',
     letterSpacing: 0.5,
     marginBottom: 4,
   },
@@ -362,34 +384,34 @@ const styles = StyleSheet.create({
   },
   physicsMetricSub: {
     fontSize: 11,
-    color: '#4A6B56',
+    color: '#7536E2',
     marginTop: 2,
   },
   physicsDivider: {
     width: 1,
     height: 32,
-    backgroundColor: '#B8D4BA',
+    backgroundColor: '#E0D3F8',
   },
   formCard: {
     backgroundColor: '#FFFFFF',
     borderRadius: 20,
     padding: 18,
     borderWidth: 1,
-    borderColor: '#EFECE6',
+    borderColor: '#EBEBEF',
   },
   fieldLabel: {
     fontSize: 11,
     fontWeight: '700',
-    color: '#5C645E',
+    color: '#5E5E6B',
     letterSpacing: 0.6,
     marginBottom: 6,
     marginTop: 10,
   },
   input: {
     minHeight: 48,
-    backgroundColor: '#FAF9F5',
+    backgroundColor: '#F9F9FB',
     borderWidth: 1,
-    borderColor: '#D8D4CA',
+    borderColor: '#CECED9',
     borderRadius: 12,
     paddingHorizontal: 13,
     paddingVertical: 10,
@@ -409,14 +431,14 @@ const styles = StyleSheet.create({
     minHeight: 48,
     paddingVertical: 10,
     borderRadius: 12,
-    backgroundColor: '#FAF9F5',
+    backgroundColor: '#F9F9FB',
     borderWidth: 1,
-    borderColor: '#D8D4CA',
+    borderColor: '#CECED9',
     alignItems: 'center',
     justifyContent: 'center',
   },
   genderPillActive: {
-    backgroundColor: '#DFECE2',
+    backgroundColor: '#E0D2F9',
     borderColor: colors.primary,
   },
   genderPillText: {
@@ -439,13 +461,13 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 10,
     borderRadius: 12,
-    backgroundColor: '#FAF9F5',
+    backgroundColor: '#F9F9FB',
     borderWidth: 1,
-    borderColor: '#D8D4CA',
+    borderColor: '#CECED9',
     justifyContent: 'center',
   },
   deptChipActive: {
-    backgroundColor: '#DFECE2',
+    backgroundColor: '#E0D2F9',
     borderColor: colors.primary,
   },
   deptChipText: {
@@ -486,5 +508,27 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '700',
     color: '#FFFFFF',
+  },
+  photoRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 16,
+    marginBottom: 18,
+    padding: 14,
+    borderRadius: 18,
+    backgroundColor: colors.backgroundElevated,
+    borderWidth: 1,
+    borderColor: colors.surfaceBorder,
+  },
+  photoTitle: {
+    fontSize: 16,
+    fontWeight: '800',
+    color: colors.textPrimary,
+  },
+  photoSub: {
+    fontSize: 13,
+    color: colors.textSecondary,
+    marginTop: 3,
+    lineHeight: 18,
   },
 });

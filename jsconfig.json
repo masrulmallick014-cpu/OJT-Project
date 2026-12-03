@@ -1,50 +1,15 @@
 {
   "compilerOptions": {
     "target": "esnext",
-    "lib": [
-      "esnext",
-      "dom"
-    ],
+    "lib": ["esnext", "dom"],
     "allowJs": true,
     "jsx": "react-native",
     "noEmit": true,
     "resolveJsonModule": true,
     "allowSyntheticDefaultImports": true,
     "esModuleInterop": true,
-    "skipLibCheck": true,
-    "paths": {
-      "@/*": [
-        "./src/*"
-      ],
-      "@theme/*": [
-        "./src/theme/*"
-      ],
-      "@types/*": [
-        "./src/types/*"
-      ],
-      "@services/*": [
-        "./src/services/*"
-      ],
-      "@context/*": [
-        "./src/context/*"
-      ],
-      "@features/*": [
-        "./src/features/*"
-      ],
-      "@components/*": [
-        "./src/components/*"
-      ],
-      "@constants/*": [
-        "./src/constants/*"
-      ]
-    }
+    "skipLibCheck": true
   },
-  "include": [
-    "**/*.js",
-    "**/*.jsx"
-  ],
-  "exclude": [
-    "node_modules",
-    "dist-web"
-  ]
+  "include": ["**/*.js"],
+  "exclude": ["node_modules", "backend/node_modules", "android", "dist"]
 }

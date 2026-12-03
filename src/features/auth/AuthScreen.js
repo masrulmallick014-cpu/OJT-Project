@@ -16,14 +16,12 @@ import { Icon } from '../../components/common/Icon';
 import { triggerHapticSelection, triggerHapticNotification } from '../../utils/haptics';
 
 export const AuthScreen = () => {
-  const { signUpWithEmail, loginWithEmail, verifyOtpSession } = useWellness();
+  const { signUpWithEmail, loginWithEmail, isCloudMode, serverUrl } = useWellness();
 
   const [mode, setMode] = useState('SIGN_UP');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [otpCode, setOtpCode] = useState('');
-  const [generatedOtpHint, setGeneratedOtpHint] = useState(null);
   const [errorMessage, setErrorMessage] = useState(null);
   const [loading, setLoading] = useState(false);
 
@@ -41,25 +39,12 @@ export const AuthScreen = () => {
       return;
     }
 
-    if (mode === 'OTP') {
-      if (otpCode.trim().length < 6) {
-        setErrorMessage('Enter the 6-digit local verification code.');
-        return;
-      }
-      setLoading(true);
-      try {
-        await verifyOtpSession(cleanEmail, otpCode.trim());
-        await triggerHapticNotification();
-      } catch (err) {
-        setErrorMessage(err?.message || 'Code check failed.');
-      } finally {
-        setLoading(false);
-      }
+    if (mode === 'SIGN_UP' && password.length < 8) {
+      setErrorMessage('Password must be at least 8 characters long.');
       return;
     }
-
-    if (password.length < 6) {
-      setErrorMessage('Password must be at least 6 characters long.');
+    if (mode === 'LOGIN' && !password) {
+      setErrorMessage('Please enter your password.');
       return;
     }
 
@@ -84,19 +69,6 @@ export const AuthScreen = () => {
     }
   };
 
-  const handleRequestOtp = () => {
-    setErrorMessage(null);
-    const cleanEmail = email.trim().toLowerCase();
-    if (!validateEmailFormat(cleanEmail)) {
-      setErrorMessage('Enter your email address first to generate a local demo code.');
-      return;
-    }
-    const code = String(Math.floor(100000 + Math.random() * 900000));
-    setGeneratedOtpHint(code);
-    setOtpCode(code);
-    setMode('OTP');
-  };
-
   return (
     <KeyboardAvoidingView
       style={styles.container}
@@ -115,15 +87,12 @@ export const AuthScreen = () => {
         <Text style={styles.title}>
           {mode === 'SIGN_UP'
             ? 'Welcome to PulseCorp'
-            : mode === 'LOGIN'
-              ? 'Sign in to your account'
-              : 'Quick code sign-in (Demo)'}
+            : 'Sign in to your account'}
         </Text>
         <Text style={styles.subtitle}>
           Build healthy daily habits at your own pace. Here is how setup works:
         </Text>
 
-        {/* Clear 3-Step Onboarding Roadmap */}
         <View style={styles.roadmapCard}>
           <Text style={styles.roadmapHeader}>WHAT HAPPENS NEXT (3 QUICK STEPS)</Text>
           <View style={styles.roadmapStepRow}>
@@ -155,7 +124,6 @@ export const AuthScreen = () => {
           </View>
         </View>
 
-        {/* Auth Mode Switcher */}
         <View style={styles.modeTabs}>
           <TouchableOpacity
             style={[styles.modeTab, mode === 'SIGN_UP' && styles.modeTabActive]}
@@ -184,17 +152,6 @@ export const AuthScreen = () => {
               Login
             </Text>
           </TouchableOpacity>
-
-          <TouchableOpacity
-            style={[styles.modeTab, mode === 'OTP' && styles.modeTabActive]}
-            onPress={handleRequestOtp}
-            accessibilityRole="button"
-            accessibilityLabel="Use a demo one-time code"
-          >
-            <Text style={[styles.modeTabText, mode === 'OTP' && styles.modeTabTextActive]}>
-              Demo Code
-            </Text>
-          </TouchableOpacity>
         </View>
 
         <View style={styles.card}>
@@ -210,55 +167,31 @@ export const AuthScreen = () => {
             accessibilityLabel="Email address"
           />
 
-          {mode !== 'OTP' ? (
+          <Text style={styles.fieldLabel}>
+            {mode === 'SIGN_UP' ? 'PASSWORD (AT LEAST 8 CHARACTERS)' : 'PASSWORD'}
+          </Text>
+          <TextInput
+            style={styles.input}
+            placeholder="Enter password"
+            placeholderTextColor="#7A7F7A"
+            secureTextEntry
+            value={password}
+            onChangeText={setPassword}
+            accessibilityLabel="Password"
+          />
+
+          {mode === 'SIGN_UP' && (
             <>
-              <Text style={styles.fieldLabel}>PASSWORD (AT LEAST 6 CHARACTERS)</Text>
+              <Text style={styles.fieldLabel}>CONFIRM PASSWORD</Text>
               <TextInput
                 style={styles.input}
-                placeholder="Enter password"
+                placeholder="Re-enter password"
                 placeholderTextColor="#7A7F7A"
                 secureTextEntry
-                value={password}
-                onChangeText={setPassword}
-                accessibilityLabel="Password"
+                value={confirmPassword}
+                onChangeText={setConfirmPassword}
+                accessibilityLabel="Confirm password"
               />
-
-              {mode === 'SIGN_UP' && (
-                <>
-                  <Text style={styles.fieldLabel}>CONFIRM PASSWORD</Text>
-                  <TextInput
-                    style={styles.input}
-                    placeholder="Re-enter password"
-                    placeholderTextColor="#7A7F7A"
-                    secureTextEntry
-                    value={confirmPassword}
-                    onChangeText={setConfirmPassword}
-                    accessibilityLabel="Confirm password"
-                  />
-                </>
-              )}
-            </>
-          ) : (
-            <>
-              <Text style={styles.fieldLabel}>6-DIGIT DEMO CODE</Text>
-              <TextInput
-                style={styles.input}
-                placeholder="123456"
-                placeholderTextColor="#7A7F7A"
-                keyboardType="number-pad"
-                maxLength={6}
-                value={otpCode}
-                onChangeText={setOtpCode}
-                accessibilityLabel="6-digit demo code"
-              />
-              {generatedOtpHint && (
-                <View style={styles.otpBanner}>
-                  <Icon name="check" size={14} color={colors.primary} />
-                  <Text style={styles.otpBannerText}>
-                    Local demo code generated for {email.trim()}: {generatedOtpHint}
-                  </Text>
-                </View>
-              )}
             </>
           )}
 
@@ -277,9 +210,7 @@ export const AuthScreen = () => {
             accessibilityLabel={
               mode === 'SIGN_UP'
                 ? 'Create account and continue to Step 1: Health Access'
-                : mode === 'LOGIN'
-                  ? 'Sign in to PulseCorp'
-                  : 'Verify demo code and continue'
+                : 'Sign in to PulseCorp'
             }
           >
             {loading ? (
@@ -287,11 +218,7 @@ export const AuthScreen = () => {
             ) : (
               <>
                 <Text style={styles.submitBtnText}>
-                  {mode === 'SIGN_UP'
-                    ? 'Create Account & Continue to Step 1'
-                    : mode === 'LOGIN'
-                      ? 'Sign In'
-                      : 'Verify Code & Continue'}
+                  {mode === 'SIGN_UP' ? 'Create Account & Continue to Step 1' : 'Sign In'}
                 </Text>
                 <Icon name="arrowRight" size={16} color="#FFFFFF" />
               </>
@@ -300,10 +227,11 @@ export const AuthScreen = () => {
         </View>
 
         <View style={styles.securityNote}>
-          <Icon name="info" size={15} color="#5C645E" />
+          <Icon name="info" size={15} color="#7536E2" />
           <Text style={styles.securityNoteText}>
-            Local prototype note: Your account and wellness logs are saved on this device using
-            AsyncStorage. They are not encrypted or sent to a remote server.
+            {isCloudMode
+              ? '🔒 Online. Your password is stored safely (encrypted).'
+              : '📱 Offline demo: data stays on this phone only.'}
           </Text>
         </View>
       </ScrollView>
@@ -326,7 +254,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     alignSelf: 'flex-start',
     gap: 6,
-    backgroundColor: '#DFECE2',
+    backgroundColor: '#E0D2F9',
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 999,
@@ -352,11 +280,11 @@ const styles = StyleSheet.create({
     marginBottom: 12,
   },
   roadmapCard: {
-    backgroundColor: '#F3F7F3',
+    backgroundColor: '#F3EEFC',
     borderRadius: 16,
     padding: 14,
     borderWidth: 1,
-    borderColor: '#D5E5D8',
+    borderColor: '#E1D3F8',
     marginBottom: 16,
     gap: 8,
   },
@@ -398,7 +326,7 @@ const styles = StyleSheet.create({
   },
   modeTabs: {
     flexDirection: 'row',
-    backgroundColor: '#EFECE6',
+    backgroundColor: '#EBEBEF',
     borderRadius: 14,
     padding: 4,
     marginBottom: 14,
@@ -427,41 +355,26 @@ const styles = StyleSheet.create({
     borderRadius: 20,
     padding: 18,
     borderWidth: 1,
-    borderColor: '#EFECE6',
+    borderColor: '#EBEBEF',
   },
   fieldLabel: {
     fontSize: 11,
     fontWeight: '700',
-    color: '#5C645E',
+    color: '#5E5E6B',
     letterSpacing: 0.6,
     marginBottom: 6,
     marginTop: 10,
   },
   input: {
     minHeight: 48,
-    backgroundColor: '#FAF9F5',
+    backgroundColor: '#F9F9FB',
     borderWidth: 1,
-    borderColor: '#D8D4CA',
+    borderColor: '#CECED9',
     borderRadius: 12,
     paddingHorizontal: 14,
     paddingVertical: 11,
     fontSize: 14,
     color: colors.textPrimary,
-  },
-  otpBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    backgroundColor: '#EBF3EC',
-    padding: 12,
-    borderRadius: 10,
-    marginTop: 10,
-  },
-  otpBannerText: {
-    fontSize: 13,
-    color: colors.primary,
-    fontWeight: '600',
-    flex: 1,
   },
   errorBanner: {
     backgroundColor: '#FCE8E8',
@@ -502,7 +415,7 @@ const styles = StyleSheet.create({
   },
   securityNoteText: {
     fontSize: 12,
-    color: '#5C645E',
+    color: '#5E5E6B',
     lineHeight: 17,
     flex: 1,
   },

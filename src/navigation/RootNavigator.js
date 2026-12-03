@@ -9,17 +9,20 @@ import {
   Modal,
   ScrollView,
   Switch,
+  ActivityIndicator,
 } from 'react-native';
 import { useWellness } from '../context/WellnessContext';
 import { colors } from '../theme/colors';
+import { LinearGradient } from 'expo-linear-gradient';
 import { Icon } from '../components/common/Icon';
+import { Avatar } from '../components/common/Avatar';
 import { MotivationalGateScreen } from '../features/gate/MotivationalGateScreen';
 import { HomeScreen } from '../features/dashboard/HomeScreen';
 import { ChallengesScreen } from '../features/challenges/ChallengesScreen';
 import { MindfulScreen } from '../features/mindful/MindfulScreen';
 import { SettingsScreen } from '../features/settings/SettingsScreen';
+import { ProfileScreen } from '../features/profile/ProfileScreen';
 import { CommunityScreen } from '../features/community/CommunityScreen';
-import { AuthModal } from '../features/auth/AuthModal';
 import { AuthScreen } from '../features/auth/AuthScreen';
 import { OnboardingScreen } from '../features/onboarding/OnboardingScreen';
 import { CompanyVerificationScreen } from '../features/onboarding/CompanyVerificationScreen';
@@ -29,7 +32,7 @@ import { triggerHapticSelection, triggerHapticNotification } from '../utils/hapt
 const TAB_ITEMS = [
   { key: 'home', label: 'Today', breadcrumb: 'Today', icon: 'home' },
   { key: 'leaderboard', label: 'Challenges', breadcrumb: 'Challenges', icon: 'trophy' },
-  { key: 'calm', label: 'Mindful', breadcrumb: 'Mindful & Activities', icon: 'lotus' },
+  { key: 'calm', label: 'Mindful', breadcrumb: 'Mindful', icon: 'lotus' },
   { key: 'community', label: 'Community', breadcrumb: 'Community', icon: 'chat' },
 ];
 
@@ -48,19 +51,26 @@ export const RootNavigator = () => {
     personalizationPrefs,
     markAllNotificationsRead,
     checkInDailyStreak,
+    hasCheckedInToday,
+    appBooting,
+    usingOfflineCache,
   } = useWellness();
 
   const [notificationsModalVisible, setNotificationsModalVisible] = useState(false);
   const [streakModalVisible, setStreakModalVisible] = useState(false);
   const [streakStatusMsg, setStreakStatusMsg] = useState(null);
+  // the tab to go back to when Settings is closed
+  const [tabBeforeSettings, setTabBeforeSettings] = useState('home');
 
   const unreadCount = notifications.filter((n) => !n.read).length;
 
-  // Normalize tab keys so legacy calls ('profile', 'settings', 'activities', 'move') work seamlessly
+  // old tab names ('activities', 'move') still work
   const resolvedTab =
-    activeTab === 'profile' || activeTab === 'settings'
-      ? 'profile'
-      : activeTab === 'activities' ||
+    activeTab === 'settings'
+      ? 'settings'
+      : activeTab === 'profile'
+        ? 'profile'
+        : activeTab === 'activities' ||
         (activeTab === 'leaderboard' &&
           (moveSubTab === 'calm' || moveSubTab === 'activities'))
         ? 'calm'
@@ -70,27 +80,33 @@ export const RootNavigator = () => {
 
   const activeTabMeta =
     resolvedTab === 'profile'
-      ? { key: 'profile', label: 'Profile', breadcrumb: 'Profile & Settings', icon: 'user' }
+      ? { key: 'profile', label: 'Profile', breadcrumb: 'Profile', icon: 'user' }
       : TAB_ITEMS.find((t) => t.key === resolvedTab) || TAB_ITEMS[0];
-
-  const avatarInitials =
-    (userProfile?.fullName || employee.name || 'US')
-      .split(' ')
-      .filter(Boolean)
-      .map((part) => part[0])
-      .join('')
-      .slice(0, 2)
-      .toUpperCase() || 'US';
 
   const handleTabPress = async (tabKey) => {
     await triggerHapticSelection();
     setActiveTab(tabKey);
   };
 
+  const openSettings = async () => {
+    await triggerHapticSelection();
+    setTabBeforeSettings(resolvedTab);
+    setActiveTab('settings');
+  };
+
+  const closeSettings = () => setActiveTab(tabBeforeSettings || 'home');
+  const isSettingsOpen = resolvedTab === 'settings';
+
   const handleStreakCheckIn = async () => {
     await triggerHapticNotification();
-    checkInDailyStreak();
-    setStreakStatusMsg('Check-in logged! Every small step counts.');
+    const res = await checkInDailyStreak();
+    setStreakStatusMsg(
+      !res?.ok
+        ? res?.error || 'Could not save. Try again.'
+        : res.alreadyCheckedIn
+          ? 'Already done today'
+          : 'Checked in!',
+    );
     setTimeout(() => setStreakStatusMsg(null), 3500);
   };
 
@@ -111,6 +127,15 @@ export const RootNavigator = () => {
   const isFullyOnboarded = onboardingStep === 'COMPLETED';
 
   const renderCurrentScreen = () => {
+    // show a loader while we check the saved login
+    if (appBooting) {
+      return (
+        <View style={styles.bootScreen} accessibilityRole="progressbar" accessibilityLabel="Loading PulseCorp">
+          <ActivityIndicator size="large" color={colors.primary} />
+          <Text style={styles.bootText}>Loading your workspace…</Text>
+        </View>
+      );
+    }
     if (onboardingStep === 'AUTH') {
       return <AuthScreen />;
     }
@@ -140,18 +165,14 @@ export const RootNavigator = () => {
       case 'community':
         return <CommunityScreen />;
       case 'profile':
-        return <SettingsScreen />;
+        return <ProfileScreen />;
+      case 'settings':
+        return <SettingsScreen onClose={closeSettings} />;
       default:
         return <HomeScreen />;
     }
   };
 
-  const statusTagline =
-    userProfile?.verificationStatus === 'VERIFIED'
-      ? '✓ ID VERIFIED · WORKSPACE'
-      : userProfile?.verificationStatus === 'UNDER_REVIEW'
-        ? 'ID PENDING HR REVIEW'
-        : 'CALM WORKPLACE WELLNESS';
 
   return (
     <View style={styles.webCanvas}>
@@ -174,92 +195,48 @@ export const RootNavigator = () => {
             </View>
           )}
 
-          {/* Persistent Top Workspace Bar with Profile & Settings Avatar Button */}
-          <View style={styles.workspaceTopBar}>
-            <View style={styles.breadcrumbRow}>
+          {/* top bar (Settings draws its own header) */}
+          {!isSettingsOpen && (
+          <View style={styles.topBar}>
+            {isFullyOnboarded && isGateUnlocked && (
               <TouchableOpacity
-                onPress={() => handleTabPress('home')}
+                style={styles.gearButton}
+                onPress={openSettings}
                 activeOpacity={0.7}
-                style={styles.breadcrumbTouch}
                 accessibilityRole="button"
-                accessibilityLabel="Go to Today screen"
+                accessibilityLabel="Settings"
               >
-                <Text style={styles.breadcrumbRoot}>PulseCorp</Text>
+                <Icon name="settings" size={24} color={colors.textPrimary} />
               </TouchableOpacity>
-              <Text style={styles.breadcrumbSlash}>/</Text>
-              <Text style={styles.breadcrumbCurrent} numberOfLines={1}>
-                {onboardingStep === 'AUTH'
-                  ? 'Sign In'
-                  : onboardingStep === 'HEALTH_PERMISSIONS'
+            )}
+            <TouchableOpacity
+              onPress={() => isFullyOnboarded && handleTabPress('home')}
+              activeOpacity={0.7}
+              accessibilityRole="button"
+              accessibilityLabel="Go to Today screen"
+              style={styles.titleTouch}
+            >
+              {isFullyOnboarded && isGateUnlocked && resolvedTab !== 'home' ? (
+                <Text style={styles.screenTitle} numberOfLines={1}>{activeTabMeta.breadcrumb}</Text>
+              ) : (
+                <View style={styles.wordmarkRow}>
+                  <Text style={styles.wordmark}>PulseCorp</Text>
+                  <LinearGradient colors={colors.gradients.brand} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.wordmarkDot} />
+                </View>
+              )}
+              {!isFullyOnboarded && onboardingStep !== 'AUTH' && (
+                <Text style={styles.stepText}>
+                  {onboardingStep === 'HEALTH_PERMISSIONS'
                     ? 'Step 1 of 3 · Permissions'
                     : onboardingStep === 'BIOMETRICS'
                       ? 'Step 2 of 3 · Profile'
-                      : onboardingStep === 'COMPANY_ID_VERIFICATION'
-                        ? 'Step 3 of 3 · Workspace'
-                        : isGateUnlocked
-                          ? activeTabMeta.breadcrumb
-                          : 'Daily Check-In'}
-              </Text>
-            </View>
+                      : 'Step 3 of 3 · Workspace'}
+                </Text>
+              )}
+            </TouchableOpacity>
 
             <View style={styles.topActionsRow}>
-              <TouchableOpacity
-                style={styles.bellButton}
-                onPress={async () => {
-                  await triggerHapticSelection();
-                  setNotificationsModalVisible(true);
-                }}
-                activeOpacity={0.75}
-                accessibilityRole="button"
-                accessibilityLabel="Open reminders and notifications"
-              >
-                <Icon name="bell" size={19} color="#4A504B" />
-                {unreadCount > 0 && !allRemindersPaused && (
-                  <View style={styles.unreadDot} />
-                )}
-              </TouchableOpacity>
-
-              {isFullyOnboarded && isGateUnlocked && (
-                <TouchableOpacity
-                  style={[
-                    styles.profileHeaderBtn,
-                    resolvedTab === 'profile' && styles.profileHeaderBtnActive,
-                  ]}
-                  onPress={() => handleTabPress('profile')}
-                  activeOpacity={0.8}
-                  accessibilityRole="button"
-                  accessibilityLabel="Open Profile and Settings"
-                >
-                  <View style={styles.avatarCircle}>
-                    <Text style={styles.avatarText}>{avatarInitials}</Text>
-                  </View>
-                  <Text
-                    style={[
-                      styles.profileHeaderLabel,
-                      resolvedTab === 'profile' && styles.profileHeaderLabelActive,
-                    ]}
-                  >
-                    Profile
-                  </Text>
-                </TouchableOpacity>
-              )}
-            </View>
-          </View>
-
-          {/* Sub-Header Row */}
-          {isFullyOnboarded && isGateUnlocked && (
-            <View style={styles.bloomSubBar}>
-              <TouchableOpacity
-                onPress={() => handleTabPress('profile')}
-                activeOpacity={0.75}
-                style={styles.taglineTouch}
-                accessibilityRole="button"
-                accessibilityLabel="Open profile and privacy settings"
-              >
-                <Text style={styles.bloomTagline}>{statusTagline}</Text>
-              </TouchableOpacity>
-
-              {personalizationPrefs?.showStreaksAndCheckIns !== false && (
+              {isFullyOnboarded && isGateUnlocked && personalizationPrefs?.showStreaksAndCheckIns !== false && (
                 <TouchableOpacity
                   style={styles.streakPill}
                   onPress={async () => {
@@ -268,68 +245,83 @@ export const RootNavigator = () => {
                   }}
                   activeOpacity={0.8}
                   accessibilityRole="button"
-                  accessibilityLabel={`Active days logged: ${employee.currentStreakDays}. Tap for daily check-in`}
+                  accessibilityLabel={`Check-ins: ${employee.currentStreakDays}. Tap for daily check-in`}
                 >
-                  <Icon name="flame" size={14} color="#B87D4B" />
-                  <Text style={styles.streakPillText}>
-                    {employee.currentStreakDays} check-ins
-                  </Text>
+                  <Icon name="flame" size={15} color={colors.accentGlow} />
+                  <Text style={styles.streakPillText}>{employee.currentStreakDays}</Text>
                 </TouchableOpacity>
               )}
+              <TouchableOpacity
+                style={styles.iconButton}
+                onPress={async () => {
+                  await triggerHapticSelection();
+                  setNotificationsModalVisible(true);
+                }}
+                activeOpacity={0.75}
+                accessibilityRole="button"
+                accessibilityLabel={`Notifications${unreadCount > 0 ? `, ${unreadCount} unread` : ''}`}
+              >
+                <Icon name="heart" size={24} color={colors.textPrimary} />
+                {unreadCount > 0 && !allRemindersPaused && (
+                  <LinearGradient colors={colors.gradients.primaryButton} style={styles.unreadDot} />
+                )}
+              </TouchableOpacity>
+            </View>
+          </View>
+          )}
+
+          {/* offline banner (showing cached data) */}
+          {usingOfflineCache && !appBooting && (
+            <View
+              style={styles.offlineBanner}
+              accessibilityRole="alert"
+              accessibilityLabel="Offline. Showing saved data. Retrying every 30 seconds."
+            >
+              <Icon name="refresh" size={14} color="#AD1F53" />
+              <Text style={styles.offlineBannerText}>Offline · showing saved data</Text>
             </View>
           )}
 
-          {/* Main Active Screen */}
           <View style={styles.screenArea}>{renderCurrentScreen()}</View>
 
-          {/* 4-Tab Bottom Navigation Bar: Today, Challenges, Mindful, Community */}
-          {isFullyOnboarded && isGateUnlocked && (
-            <View style={styles.floatingDockWrapper} pointerEvents="box-none">
-              <View style={styles.floatingDock}>
-                {TAB_ITEMS.map((tab) => {
-                  const isActive = resolvedTab === tab.key;
-                  return (
-                    <TouchableOpacity
-                      key={tab.key}
-                      style={styles.dockTabItem}
-                      onPress={() => handleTabPress(tab.key)}
-                      activeOpacity={0.8}
-                      accessibilityRole="tab"
-                      accessibilityState={{ selected: isActive }}
-                      accessibilityLabel={`${tab.label} tab`}
-                    >
-                      <View
-                        style={[
-                          styles.dockIconPill,
-                          isActive && styles.dockIconPillActive,
-                        ]}
-                      >
-                        <Icon
-                          name={tab.icon}
-                          size={19}
-                          color={isActive ? colors.primary : '#737974'}
-                        />
-                      </View>
-                      <Text
-                        style={[
-                          styles.dockLabel,
-                          isActive ? styles.dockLabelActive : styles.dockLabelInactive,
-                        ]}
-                      >
-                        {tab.label}
-                      </Text>
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
+          {/* bottom tabs: icons only, your photo is the last tab */}
+          {isFullyOnboarded && isGateUnlocked && !isSettingsOpen && (
+            <View style={styles.tabBar}>
+              {TAB_ITEMS.map((tab) => {
+                const isActive = resolvedTab === tab.key;
+                return (
+                  <TouchableOpacity
+                    key={tab.key}
+                    style={styles.tabItem}
+                    onPress={() => handleTabPress(tab.key)}
+                    activeOpacity={0.7}
+                    accessibilityRole="tab"
+                    accessibilityState={{ selected: isActive }}
+                    accessibilityLabel={`${tab.label} tab`}
+                  >
+                    <Icon name={tab.icon} size={isActive ? 27 : 25} color={isActive ? colors.textPrimary : colors.textMuted} />
+                    {isActive ? <LinearGradient colors={colors.gradients.brand} start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }} style={styles.tabIndicator} /> : <View style={styles.tabIndicatorSpace} />}
+                  </TouchableOpacity>
+                );
+              })}
+              <TouchableOpacity
+                style={styles.tabItem}
+                onPress={() => handleTabPress('profile')}
+                activeOpacity={0.7}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: resolvedTab === 'profile' }}
+                accessibilityLabel="Profile tab"
+              >
+                <View style={[styles.tabAvatarWrap, resolvedTab === 'profile' && styles.tabAvatarWrapActive]}>
+                  <Avatar name={userProfile?.fullName || employee.name} photoUrl={userProfile?.photoUrl} size={26} />
+                </View>
+                {resolvedTab === 'profile' ? <LinearGradient colors={colors.gradients.brand} start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }} style={styles.tabIndicator} /> : <View style={styles.tabIndicatorSpace} />}
+              </TouchableOpacity>
             </View>
           )}
         </SafeAreaView>
       </View>
 
-      <AuthModal />
-
-      {/* Notifications & Opt-In Reminder Controls Modal */}
       <Modal
         visible={notificationsModalVisible}
         transparent
@@ -339,11 +331,9 @@ export const RootNavigator = () => {
         <View style={styles.modalBackdrop}>
           <View style={styles.modalCard}>
             <View style={styles.modalHeader}>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.modalTitle}>Reminders &amp; Notifications</Text>
-                <Text style={styles.modalSubtitle}>
-                  Opt-in reminders you can pause or change anytime
-                </Text>
+              <View style={styles.streakModalTitleRow}>
+                <Icon name="bell" size={22} color={colors.accent} />
+                <Text style={styles.modalTitle}>Notifications</Text>
               </View>
               <TouchableOpacity
                 style={styles.closeBtn}
@@ -356,67 +346,31 @@ export const RootNavigator = () => {
             </View>
 
             <View style={styles.prefBox}>
-              <View style={styles.prefRow}>
-                <View style={{ flex: 1 }}>
-                  <Text style={[styles.prefLabel, { fontWeight: '700' }]}>
-                    Pause all reminders
-                  </Text>
-                  <Text style={styles.prefSubNote}>
-                    Quiet mode for focus hours or time off
-                  </Text>
+              {[
+                { key: 'pause', icon: 'pause', tint: colors.textSecondary, label: 'Pause all', value: allRemindersPaused, onChange: handleTogglePauseAllReminders },
+                { key: 'daily', icon: 'flame', tint: colors.accentGlow, label: 'Daily check-in', value: notificationPrefs.dailyCheckInReminders, onChange: (v) => updateNotificationPrefs({ dailyCheckInReminders: v }) },
+                { key: 'team', icon: 'users', tint: colors.primaryGlow, label: 'Team activities', value: notificationPrefs.teamActivityUpdates, onChange: (v) => updateNotificationPrefs({ teamActivityUpdates: v }) },
+                { key: 'replies', icon: 'comment', tint: colors.link, label: 'Replies to me', value: notificationPrefs.communityReplies, onChange: (v) => updateNotificationPrefs({ communityReplies: v }) },
+              ].map((p) => (
+                <View key={p.key} style={styles.prefRow}>
+                  <Icon name={p.icon} size={18} color={p.tint} />
+                  <Text style={styles.prefLabel}>{p.label}</Text>
+                  <Switch
+                    value={p.value}
+                    onValueChange={p.onChange}
+                    trackColor={{ false: '#CFCFDA', true: colors.primaryGlow }}
+                    thumbColor="#FFFFFF"
+                    accessibilityLabel={p.label}
+                  />
                 </View>
-                <Switch
-                  value={allRemindersPaused}
-                  onValueChange={handleTogglePauseAllReminders}
-                  trackColor={{ false: '#D8D4CC', true: '#4A7C59' }}
-                  thumbColor="#FFFFFF"
-                  accessibilityLabel="Pause all reminders"
-                />
-              </View>
-
-              <View style={styles.prefDivider} />
-
-              <View style={styles.prefRow}>
-                <Text style={styles.prefLabel}>Daily check-in reminders</Text>
-                <Switch
-                  value={notificationPrefs.dailyCheckInReminders}
-                  onValueChange={(v) =>
-                    updateNotificationPrefs({ dailyCheckInReminders: v })
-                  }
-                  trackColor={{ false: '#D8D4CC', true: '#4A7C59' }}
-                  thumbColor="#FFFFFF"
-                />
-              </View>
-              <View style={styles.prefRow}>
-                <Text style={styles.prefLabel}>Team activity updates</Text>
-                <Switch
-                  value={notificationPrefs.teamActivityUpdates}
-                  onValueChange={(v) =>
-                    updateNotificationPrefs({ teamActivityUpdates: v })
-                  }
-                  trackColor={{ false: '#D8D4CC', true: '#4A7C59' }}
-                  thumbColor="#FFFFFF"
-                />
-              </View>
-              <View style={styles.prefRow}>
-                <Text style={styles.prefLabel}>Community replies</Text>
-                <Switch
-                  value={notificationPrefs.communityReplies}
-                  onValueChange={(v) =>
-                    updateNotificationPrefs({ communityReplies: v })
-                  }
-                  trackColor={{ false: '#D8D4CC', true: '#4A7C59' }}
-                  thumbColor="#FFFFFF"
-                />
-              </View>
+              ))}
             </View>
 
             <ScrollView style={{ maxHeight: 190 }} showsVerticalScrollIndicator={false}>
               {notifications.length === 0 ? (
                 <View style={styles.emptyNoticeBox}>
-                  <Text style={styles.emptyNoticeText}>
-                    No notifications right now. Enjoy a calm workday!
-                  </Text>
+                  <Icon name="check" size={16} color={colors.success} />
+                  <Text style={styles.emptyNoticeText}>All caught up</Text>
                 </View>
               ) : (
                 notifications.map((item) => (
@@ -456,7 +410,7 @@ export const RootNavigator = () => {
                   }}
                   accessibilityRole="button"
                 >
-                  <Text style={styles.secondaryModalBtnText}>Mark all read</Text>
+                  <Text style={styles.secondaryModalBtnText}>Mark read</Text>
                 </TouchableOpacity>
               )}
               <TouchableOpacity
@@ -471,7 +425,6 @@ export const RootNavigator = () => {
         </View>
       </Modal>
 
-      {/* Flexible, Guilt-Free Daily Check-In Modal */}
       <Modal
         visible={streakModalVisible}
         transparent
@@ -483,15 +436,13 @@ export const RootNavigator = () => {
             <View style={styles.modalHeader}>
               <View style={styles.streakModalTitleRow}>
                 <View style={styles.streakFlameBadge}>
-                  <Icon name="flame" size={18} color="#B87D4B" />
+                  <Icon name="flame" size={18} color="#F8AAC1" />
                 </View>
                 <View style={{ flex: 1 }}>
                   <Text style={styles.modalTitle}>
-                    {employee.currentStreakDays} Wellness Check-Ins
+                    {employee.currentStreakDays} check-ins
                   </Text>
-                  <Text style={styles.modalSubtitle}>
-                    Flexible rhythm — missed days never reset your progress
-                  </Text>
+                  <Text style={styles.modalSubtitle}>Missed days never reset it</Text>
                 </View>
               </View>
               <TouchableOpacity
@@ -504,10 +455,18 @@ export const RootNavigator = () => {
               </TouchableOpacity>
             </View>
 
-            <Text style={styles.flexibleNote}>
-              Rest days are a normal part of staying well. Log a check-in whenever you take a
-              mindful pause, drink water, or go for a walk.
-            </Text>
+            <View style={styles.checkInIdeasRow} accessibilityLabel="Check in after a break, water, or a walk">
+              {[
+                { key: 'calm', icon: 'lotus', tint: colors.primaryGlow, label: 'Break' },
+                { key: 'water', icon: 'droplet', tint: colors.cyan, label: 'Water' },
+                { key: 'walk', icon: 'steps', tint: colors.link, label: 'Walk' },
+              ].map((idea) => (
+                <View key={idea.key} style={styles.checkInIdea}>
+                  <Icon name={idea.icon} size={26} color={idea.tint} />
+                  <Text style={styles.checkInIdeaText}>{idea.label}</Text>
+                </View>
+              ))}
+            </View>
 
             {streakStatusMsg && (
               <View style={styles.streakSuccessBanner}>
@@ -525,14 +484,16 @@ export const RootNavigator = () => {
                 }}
                 accessibilityRole="button"
               >
-                <Text style={styles.secondaryModalBtnText}>Open Mindful Tab</Text>
+                <Text style={styles.secondaryModalBtnText}>Take a break</Text>
               </TouchableOpacity>
               <TouchableOpacity
                 style={styles.primaryModalBtn}
                 onPress={handleStreakCheckIn}
                 accessibilityRole="button"
               >
-                <Text style={styles.primaryModalBtnText}>Log Today’s Check-In</Text>
+                <Text style={styles.primaryModalBtnText}>
+                  {hasCheckedInToday ? '✓ Done today' : 'Check in'}
+                </Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -545,7 +506,7 @@ export const RootNavigator = () => {
 const styles = StyleSheet.create({
   webCanvas: {
     flex: 1,
-    backgroundColor: Platform.OS === 'web' ? '#2A2B2E' : colors.background,
+    backgroundColor: Platform.OS === 'web' ? '#29292F' : colors.background,
     alignItems: 'center',
     justifyContent: 'center',
     paddingVertical: Platform.OS === 'web' ? 14 : 0,
@@ -555,11 +516,11 @@ const styles = StyleSheet.create({
     width: '100%',
     maxWidth: Platform.OS === 'web' ? 426 : undefined,
     maxHeight: Platform.OS === 'web' ? 892 : undefined,
-    backgroundColor: Platform.OS === 'web' ? '#121315' : colors.background,
+    backgroundColor: Platform.OS === 'web' ? '#121215' : colors.background,
     borderRadius: Platform.OS === 'web' ? 54 : 0,
     padding: Platform.OS === 'web' ? 11 : 0,
     borderWidth: Platform.OS === 'web' ? 2 : 0,
-    borderColor: '#3A3C40',
+    borderColor: '#393941',
     position: 'relative',
     shadowColor: '#000000',
     shadowOffset: { width: 0, height: 20 },
@@ -571,7 +532,7 @@ const styles = StyleSheet.create({
     position: 'absolute',
     left: -4,
     width: 3,
-    backgroundColor: '#484A4E',
+    backgroundColor: '#474750',
     borderTopLeftRadius: 2,
     borderBottomLeftRadius: 2,
   },
@@ -579,7 +540,7 @@ const styles = StyleSheet.create({
     position: 'absolute',
     right: -4,
     width: 3,
-    backgroundColor: '#484A4E',
+    backgroundColor: '#474750',
     borderTopRightRadius: 2,
     borderBottomRightRadius: 2,
   },
@@ -618,190 +579,162 @@ const styles = StyleSheet.create({
     borderRadius: 3,
     backgroundColor: '#253B80',
   },
-  workspaceTopBar: {
+  topBar: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 16,
-    paddingTop: Platform.OS === 'web' ? 14 : 8,
-    paddingBottom: 8,
-    borderBottomWidth: 1,
-    borderBottomColor: '#EFECE6',
+    paddingTop: Platform.OS === 'web' ? 46 : 8,
+    paddingBottom: 10,
     backgroundColor: colors.background,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: '#DBDBE3',
   },
-  breadcrumbRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flex: 1,
-  },
-  breadcrumbTouch: {
-    minHeight: 48,
+  gearButton: {
+    width: 40,
+    height: 44,
+    alignItems: 'flex-start',
     justifyContent: 'center',
-    paddingRight: 4,
   },
-  breadcrumbRoot: {
-    fontSize: 13,
-    color: '#6E746F',
-    fontWeight: '600',
-  },
-  breadcrumbSlash: {
-    fontSize: 13,
-    color: '#C5C2BA',
-    marginHorizontal: 5,
-  },
-  breadcrumbCurrent: {
-    fontSize: 13,
-    color: colors.textPrimary,
-    fontWeight: '700',
+  titleTouch: {
+    flex: 1,
     flexShrink: 1,
+    paddingVertical: 2,
+  },
+  wordmarkRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+  },
+  wordmark: {
+    fontSize: 27,
+    fontWeight: '900',
+    fontStyle: 'italic',
+    letterSpacing: -1.2,
+    color: colors.textPrimary,
+  },
+  wordmarkDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    marginLeft: 3,
+    marginBottom: 7,
+  },
+  screenTitle: {
+    fontSize: 22,
+    fontWeight: '800',
+    letterSpacing: -0.5,
+    color: colors.textPrimary,
+  },
+  stepText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.textMuted,
+    marginTop: 1,
   },
   topActionsRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
   },
-  bellButton: {
-    width: 48,
-    height: 48,
-    borderRadius: 24,
+  iconButton: {
+    width: 44,
+    height: 44,
     alignItems: 'center',
     justifyContent: 'center',
-    position: 'relative',
   },
   unreadDot: {
     position: 'absolute',
-    top: 12,
-    right: 12,
-    width: 7,
-    height: 7,
-    borderRadius: 4,
-    backgroundColor: '#D97757',
-  },
-  profileHeaderBtn: {
-    minHeight: 48,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 999,
-    backgroundColor: '#F2EFE9',
-    borderWidth: 1,
-    borderColor: '#E3DEC3',
-  },
-  profileHeaderBtnActive: {
-    backgroundColor: '#DFECE2',
-    borderColor: colors.primary,
-  },
-  avatarCircle: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
-    backgroundColor: '#D8C3B0',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  avatarText: {
-    fontSize: 10.5,
-    fontWeight: '700',
-    color: '#3F352C',
-  },
-  profileHeaderLabel: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: colors.textPrimary,
-  },
-  profileHeaderLabelActive: {
-    color: colors.primary,
-  },
-  bloomSubBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 20,
-    paddingTop: 8,
-    paddingBottom: 6,
-  },
-  taglineTouch: {
-    minHeight: 40,
-    justifyContent: 'center',
-  },
-  bloomTagline: {
-    fontSize: 10.5,
-    fontWeight: '700',
-    letterSpacing: 1.0,
-    color: '#6E746F',
-    textTransform: 'uppercase',
+    top: 9,
+    right: 8,
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    borderWidth: 2,
+    borderColor: '#FFFFFF',
   },
   streakPill: {
-    minHeight: 40,
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#F5EBE1',
-    borderWidth: 1,
-    borderColor: '#D5C3B0',
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 999,
-    gap: 6,
+    gap: 4,
+    paddingHorizontal: 10,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: colors.streakBg,
   },
   streakPillText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: '#7A5C43',
+    fontSize: 14,
+    fontWeight: '800',
+    color: colors.textPrimary,
   },
   screenArea: {
     flex: 1,
   },
-  floatingDockWrapper: {
-    position: 'absolute',
-    left: 14,
-    right: 14,
-    bottom: 10,
+  bootScreen: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 12,
   },
-  floatingDock: {
+  bootText: {
+    fontSize: 13,
+    color: colors.textSecondary,
+  },
+  offlineBanner: {
     flexDirection: 'row',
-    backgroundColor: '#FFFFFF',
-    borderRadius: 26,
-    paddingVertical: 6,
-    paddingHorizontal: 6,
-    borderWidth: 1,
-    borderColor: '#EFECE6',
-    shadowColor: '#1E2420',
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.08,
-    shadowRadius: 20,
-    elevation: 8,
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#F5EBE1',
+    borderBottomWidth: 1,
+    borderBottomColor: '#F8AAC1',
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+  },
+  offlineBannerText: {
+    fontSize: 12,
+    color: '#AD1F53',
+    fontWeight: '600',
+  },
+  tabBar: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-around',
+    backgroundColor: colors.background,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: '#DBDBE3',
+    paddingTop: 8,
+    paddingBottom: Platform.OS === 'web' ? 18 : 8,
   },
-  dockTabItem: {
+  tabItem: {
     flex: 1,
-    minHeight: 52,
+    minHeight: 48,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  dockIconPill: {
-    width: 46,
+  tabIndicator: {
+    width: 18,
+    height: 3,
+    borderRadius: 2,
+    marginTop: 5,
+  },
+  tabIndicatorSpace: {
+    height: 3,
+    marginTop: 5,
+  },
+  tabAvatarWrap: {
+    width: 30,
     height: 30,
-    borderRadius: 12,
+    borderRadius: 15,
     alignItems: 'center',
     justifyContent: 'center',
+    borderWidth: 2,
+    borderColor: 'transparent',
   },
-  dockIconPillActive: {
-    backgroundColor: '#DFECE2',
-  },
-  dockLabel: {
-    fontSize: 11,
-    marginTop: 2,
-  },
-  dockLabelActive: {
-    color: colors.primary,
-    fontWeight: '700',
-  },
-  dockLabelInactive: {
-    color: '#6E746F',
-    fontWeight: '500',
+  tabAvatarWrapActive: {
+    borderColor: colors.textPrimary,
   },
   modalBackdrop: {
     flex: 1,
@@ -817,7 +750,7 @@ const styles = StyleSheet.create({
     borderRadius: 28,
     padding: 20,
     borderWidth: 1,
-    borderColor: '#E5E1D8',
+    borderColor: '#DDDDE5',
   },
   modalHeader: {
     flexDirection: 'row',
@@ -840,7 +773,7 @@ const styles = StyleSheet.create({
     width: 48,
     height: 48,
     borderRadius: 24,
-    backgroundColor: '#EFECE6',
+    backgroundColor: '#EBEBEF',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -849,36 +782,31 @@ const styles = StyleSheet.create({
     borderRadius: 16,
     padding: 12,
     borderWidth: 1,
-    borderColor: '#E8E4DA',
+    borderColor: '#E0E0E7',
     marginBottom: 12,
     gap: 8,
-  },
-  prefDivider: {
-    height: 1,
-    backgroundColor: '#EFECE6',
-    marginVertical: 2,
   },
   prefRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
+    gap: 10,
     minHeight: 40,
   },
   prefLabel: {
-    fontSize: 13,
+    flex: 1,
+    fontSize: 14,
     fontWeight: '600',
     color: colors.textPrimary,
   },
-  prefSubNote: {
-    fontSize: 11,
-    color: colors.textSecondary,
-  },
   emptyNoticeBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
     backgroundColor: '#FFFFFF',
     borderRadius: 14,
     padding: 14,
     borderWidth: 1,
-    borderColor: '#EFECE6',
+    borderColor: '#EBEBEF',
   },
   emptyNoticeText: {
     fontSize: 12.5,
@@ -890,11 +818,11 @@ const styles = StyleSheet.create({
     padding: 13,
     marginBottom: 10,
     borderWidth: 1,
-    borderColor: '#EFECE6',
+    borderColor: '#EBEBEF',
   },
   notificationItemUnread: {
-    borderColor: '#C5DEC0',
-    backgroundColor: '#F3F8F2',
+    borderColor: '#E0D0FB',
+    backgroundColor: '#F3EDFD',
   },
   notificationTopRow: {
     flexDirection: 'row',
@@ -926,7 +854,7 @@ const styles = StyleSheet.create({
   secondaryModalBtn: {
     flex: 1,
     minHeight: 48,
-    backgroundColor: '#EFECE6',
+    backgroundColor: '#EBEBEF',
     borderRadius: 14,
     alignItems: 'center',
     justifyContent: 'center',
@@ -963,21 +891,35 @@ const styles = StyleSheet.create({
     borderRadius: 19,
     backgroundColor: '#F5EBE1',
     borderWidth: 1,
-    borderColor: '#D5C3B0',
+    borderColor: '#F8AAC1',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  flexibleNote: {
-    fontSize: 13,
-    color: colors.textSecondary,
-    lineHeight: 19,
+  checkInIdeasRow: {
+    flexDirection: 'row',
+    gap: 8,
     marginBottom: 10,
+  },
+  checkInIdea: {
+    flex: 1,
+    alignItems: 'center',
+    gap: 4,
+    paddingVertical: 12,
+    borderRadius: 14,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#EBEBEF',
+  },
+  checkInIdeaText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: colors.textPrimary,
   },
   streakSuccessBanner: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    backgroundColor: '#E3EFE0',
+    backgroundColor: '#E2D3FC',
     borderRadius: 12,
     padding: 10,
     marginBottom: 6,

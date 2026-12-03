@@ -38,6 +38,23 @@ const SESSION_CATEGORIES = [
   'Wind-Down',
 ];
 
+// a small picture for every category, so people can scan without reading
+const CATEGORY_EMOJI = {
+  All: '✨',
+  Breathing: '🌬️',
+  'Stress Reset': '😌',
+  Focus: '🎯',
+  'Desk Stretch': '🙆',
+  'Wind-Down': '🌙',
+  'Yoga & Breath': '🧘',
+  'Outdoor Walk': '🚶',
+  Ergonomics: '🪑',
+  Mindfulness: '🧠',
+  'Team Sport': '⚽',
+  'Group Activity': '👥',
+};
+const withEmoji = (cat) => (CATEGORY_EMOJI[cat] ? `${CATEGORY_EMOJI[cat]} ${cat}` : cat);
+
 export const MindfulScreen = ({ initialSection = 'calm' }) => {
   const {
     employee,
@@ -65,7 +82,6 @@ export const MindfulScreen = ({ initialSection = 'calm' }) => {
   const [locInput, setLocInput] = useState('Office Courtyard');
   const [catInput, setCatInput] = useState('Yoga & Breath');
 
-  // Selected Mindful Library Session State
   const [activeLibrarySession, setActiveLibrarySession] = useState(
     MINDFUL_SESSIONS_LIBRARY[0]
   );
@@ -73,7 +89,7 @@ export const MindfulScreen = ({ initialSection = 'calm' }) => {
   const [secondsLeft, setSecondsLeft] = useState(
     MINDFUL_SESSIONS_LIBRARY[0].durationMinutes * 60
   );
-  const [phaseLabel, setPhaseLabel] = useState('Ready when you are');
+  const [phaseLabel, setPhaseLabel] = useState('Ready?');
   const [completedSummary, setCompletedSummary] = useState(null);
   const [toastMsg, setToastMsg] = useState(null);
 
@@ -98,7 +114,7 @@ export const MindfulScreen = ({ initialSection = 'calm' }) => {
             category: activeLibrarySession.category,
             minutesLogged: activeLibrarySession.durationMinutes,
             cyclesCompleted: Math.max(1, Math.round(totalSec / 12)),
-            note: 'Taking a dedicated pause helps release workday tension and refresh your focus.',
+            note: 'Nice pause. Feel lighter?',
           });
           return 0;
         }
@@ -109,9 +125,9 @@ export const MindfulScreen = ({ initialSection = 'calm' }) => {
           activeLibrarySession.category === 'Stress Reset'
         ) {
           const step = elapsed % 12;
-          if (step < 4) setPhaseLabel('Inhale slowly... (4s)');
-          else if (step < 8) setPhaseLabel('Hold gently... (4s)');
-          else setPhaseLabel('Exhale softly... (4s)');
+          if (step < 4) setPhaseLabel('⬆️ Breathe in (4s)');
+          else if (step < 8) setPhaseLabel('⏸ Hold (4s)');
+          else setPhaseLabel('⬇️ Breathe out (4s)');
         } else if (steps.length > 0) {
           const stepIdx = Math.min(
             steps.length - 1,
@@ -135,7 +151,7 @@ export const MindfulScreen = ({ initialSection = 'calm' }) => {
     setActiveLibrarySession(sessionItem);
     setSecondsLeft(sessionItem.durationMinutes * 60);
     setSessionState('idle');
-    setPhaseLabel('Ready when you are');
+    setPhaseLabel('Ready?');
     setCompletedSummary(null);
   };
 
@@ -143,7 +159,7 @@ export const MindfulScreen = ({ initialSection = 'calm' }) => {
     await triggerHapticSelection();
     setSecondsLeft(activeLibrarySession.durationMinutes * 60);
     setPhaseLabel(
-      activeLibrarySession.guidanceSteps?.[0] || 'Inhale slowly... (4s)'
+      activeLibrarySession.guidanceSteps?.[0] || '⬆️ Breathe in (4s)'
     );
     setCompletedSummary(null);
     setSessionState('running');
@@ -153,7 +169,7 @@ export const MindfulScreen = ({ initialSection = 'calm' }) => {
     await triggerHapticSelection();
     if (sessionState === 'running') {
       setSessionState('paused');
-      setPhaseLabel('Session paused — take your time');
+      setPhaseLabel('⏸ Paused');
     } else if (sessionState === 'paused') {
       setSessionState('running');
     }
@@ -177,7 +193,7 @@ export const MindfulScreen = ({ initialSection = 'calm' }) => {
       category: activeLibrarySession.category,
       minutesLogged: minsEarned,
       cyclesCompleted: Math.max(1, Math.round(elapsedSec / 12)),
-      note: 'Session recorded. Even a brief reset helps you return to your day with clearer focus.',
+      note: 'Saved. Small breaks help.',
     });
   };
 
@@ -185,7 +201,7 @@ export const MindfulScreen = ({ initialSection = 'calm' }) => {
     await triggerHapticSelection();
     setSessionState('idle');
     setSecondsLeft(activeLibrarySession.durationMinutes * 60);
-    setPhaseLabel('Ready when you are');
+    setPhaseLabel('Ready?');
     setCompletedSummary(null);
   };
 
@@ -201,7 +217,7 @@ export const MindfulScreen = ({ initialSection = 'calm' }) => {
       category: activity.category || 'Group Activity',
       minutesLogged: 15,
       cyclesCompleted: null,
-      note: `Logged 15 minutes for "${activity.title}" (${activity.location}). Great job taking a real-world wellness break!`,
+      note: `📍 ${activity.location} · great team break!`,
     });
     setSessionState('completed');
     setActiveSection('calm');
@@ -222,7 +238,7 @@ export const MindfulScreen = ({ initialSection = 'calm' }) => {
 
   const handleCreateActivity = async () => {
     if (!titleInput.trim()) {
-      showToast('Please enter a title for your wellness activity.');
+      showToast('Add a name first');
       return;
     }
     await triggerHapticNotification();
@@ -236,7 +252,7 @@ export const MindfulScreen = ({ initialSection = 'calm' }) => {
     setTitleInput('');
     setDescInput('');
     setProposeModalVisible(false);
-    showToast('Activity added to the team board!');
+    showToast('Posted!');
   };
 
   const renderActiveSessionPlayer = () => {
@@ -244,7 +260,7 @@ export const MindfulScreen = ({ initialSection = 'calm' }) => {
       return (
         <View style={styles.summaryCard}>
           <View style={styles.summaryBadge}>
-            <Text style={styles.summaryBadgeText}>✓ SESSION COMPLETE</Text>
+            <Text style={styles.summaryBadgeText}>✓ DONE</Text>
           </View>
           <View style={styles.flowerWrap}>
             <BloomingFlowerIllustration size={110} />
@@ -257,19 +273,19 @@ export const MindfulScreen = ({ initialSection = 'calm' }) => {
               <Text style={styles.summaryStatVal}>
                 +{completedSummary.minutesLogged} min
               </Text>
-              <Text style={styles.summaryStatLabel}>Logged Today</Text>
+              <Text style={styles.summaryStatLabel}>today</Text>
             </View>
             {completedSummary.cyclesCompleted !== null && (
               <View style={styles.summaryStatBox}>
                 <Text style={styles.summaryStatVal}>
                   {completedSummary.cyclesCompleted}
                 </Text>
-                <Text style={styles.summaryStatLabel}>Cycles</Text>
+                <Text style={styles.summaryStatLabel}>breaths</Text>
               </View>
             )}
             <View style={styles.summaryStatBox}>
               <Text style={styles.summaryStatVal}>{mindfulMinutes} min</Text>
-              <Text style={styles.summaryStatLabel}>Total Mindful Time</Text>
+              <Text style={styles.summaryStatLabel}>total</Text>
             </View>
           </View>
 
@@ -288,7 +304,7 @@ export const MindfulScreen = ({ initialSection = 'calm' }) => {
               accessibilityRole="button"
               accessibilityLabel="Start session again"
             >
-              <Text style={styles.breathStartBtnText}>Start Again</Text>
+              <Text style={styles.breathStartBtnText}>↻ Again</Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -299,10 +315,7 @@ export const MindfulScreen = ({ initialSection = 'calm' }) => {
       <View style={styles.breathingCard}>
         <View style={styles.playerTopBadgeRow}>
           <Text style={styles.sectionEyebrow}>
-            {activeLibrarySession.kind === 'QUICK_RESET'
-              ? '1–2 MIN QUICK RESET'
-              : '5–10 MIN GUIDED SESSION'}{' '}
-            · {activeLibrarySession.category.toUpperCase()}
+            {withEmoji(activeLibrarySession.category)} · {activeLibrarySession.durationMinutes} MIN
           </Text>
           <Text style={styles.totalMindfulPill}>{mindfulMinutes}m total</Text>
         </View>
@@ -319,12 +332,11 @@ export const MindfulScreen = ({ initialSection = 'calm' }) => {
           {Math.floor(secondsLeft / 60)}:{String(secondsLeft % 60).padStart(2, '0')}
         </Text>
 
-        {/* Step-by-Step Guidance Checklist */}
         {activeLibrarySession.guidanceSteps && (
           <View style={styles.guidanceStepsBox}>
             {activeLibrarySession.guidanceSteps.map((stepText, idx) => (
               <Text key={stepText} style={styles.guidanceStepLine}>
-                {idx + 1}. {stepText}
+                {stepText}
               </Text>
             ))}
           </View>
@@ -338,9 +350,7 @@ export const MindfulScreen = ({ initialSection = 'calm' }) => {
               accessibilityRole="button"
               accessibilityLabel={`Start ${activeLibrarySession.title}`}
             >
-              <Text style={styles.breathStartBtnText}>
-                Start ({activeLibrarySession.durationMinutes} min)
-              </Text>
+              <Text style={styles.breathStartBtnText}>▶ Start</Text>
             </TouchableOpacity>
           </View>
         ) : (
@@ -355,7 +365,7 @@ export const MindfulScreen = ({ initialSection = 'calm' }) => {
                 }
               >
                 <Text style={styles.breathSecondaryBtnText}>
-                  {sessionState === 'running' ? 'Pause' : 'Resume'}
+                  {sessionState === 'running' ? '⏸ Pause' : '▶ Resume'}
                 </Text>
               </TouchableOpacity>
 
@@ -365,7 +375,7 @@ export const MindfulScreen = ({ initialSection = 'calm' }) => {
                 accessibilityRole="button"
                 accessibilityLabel="Finish session and view summary"
               >
-                <Text style={styles.breathStartBtnText}>Finish &amp; Summary ✓</Text>
+                <Text style={styles.breathStartBtnText}>Finish ✓</Text>
               </TouchableOpacity>
             </View>
 
@@ -375,14 +385,13 @@ export const MindfulScreen = ({ initialSection = 'calm' }) => {
               accessibilityRole="button"
               accessibilityLabel="Exit and reset timer without logging"
             >
-              <Text style={styles.exitSessionBtnText}>Exit / Reset Timer</Text>
+              <Text style={styles.exitSessionBtnText}>✕ Stop</Text>
             </TouchableOpacity>
           </View>
         )}
 
         <Text style={styles.nonMedicalFootnote}>
-          For general workplace relaxation and focus. Not intended to diagnose, treat, or cure any
-          medical condition.
+          ℹ️ For relaxing only. Not medical advice.
         </Text>
       </View>
     );
@@ -403,10 +412,7 @@ export const MindfulScreen = ({ initialSection = 'calm' }) => {
 
         <View style={styles.topHeaderRow}>
           <View style={{ flex: 1 }}>
-            <Text style={styles.pageTitle}>Mindful &amp; Sessions</Text>
-            <Text style={styles.pageSubtitle}>
-              1–2 minute quick resets, 5–10 minute guided sessions, and team breaks.
-            </Text>
+            <Text style={styles.pageSubtitle}>🌬️ Breathe · 🙆 Stretch · 👥 Team breaks</Text>
           </View>
           {activeSection === 'activities' && (
             <TouchableOpacity
@@ -424,7 +430,6 @@ export const MindfulScreen = ({ initialSection = 'calm' }) => {
           )}
         </View>
 
-        {/* Sub-navigation Toggle: Guided Sessions Library vs Office Activities */}
         <View style={styles.sectionToggleBar}>
           <TouchableOpacity
             style={[
@@ -444,7 +449,7 @@ export const MindfulScreen = ({ initialSection = 'calm' }) => {
                 activeSection === 'calm' && styles.sectionToggleTextActive,
               ]}
             >
-              Mindful Library ({MINDFUL_SESSIONS_LIBRARY.length})
+              🧘 Sessions
             </Text>
           </TouchableOpacity>
 
@@ -466,18 +471,16 @@ export const MindfulScreen = ({ initialSection = 'calm' }) => {
                 activeSection === 'activities' && styles.sectionToggleTextActive,
               ]}
             >
-              Office Activities ({proposedActivities.length})
+              👥 Team ({proposedActivities.length})
             </Text>
           </TouchableOpacity>
         </View>
 
         {activeSection === 'calm' ? (
           <>
-            {/* Active Session Player */}
             {renderActiveSessionPlayer()}
 
-            {/* Session Category Filter Pills */}
-            <Text style={styles.sectionHeaderLabel}>BROWSE MINDFUL SESSIONS</Text>
+            <Text style={styles.sectionHeaderLabel}>PICK ONE</Text>
             <ScrollView
               horizontal
               showsHorizontalScrollIndicator={false}
@@ -498,14 +501,13 @@ export const MindfulScreen = ({ initialSection = 'calm' }) => {
                         active && styles.filterPillTextActive,
                       ]}
                     >
-                      {cat}
+                      {withEmoji(cat)}
                     </Text>
                   </TouchableOpacity>
                 );
               })}
             </ScrollView>
 
-            {/* Library Session Cards */}
             {filteredLibrarySessions.map((item) => {
               const isSelected = activeLibrarySession.id === item.id;
               return (
@@ -522,11 +524,8 @@ export const MindfulScreen = ({ initialSection = 'calm' }) => {
                 >
                   <View style={{ flex: 1 }}>
                     <View style={styles.activityTagRow}>
-                      <Text style={styles.catChip}>{item.category}</Text>
-                      <Text style={styles.durationMetaTag}>
-                        {item.durationMinutes} min ·{' '}
-                        {item.kind === 'QUICK_RESET' ? 'Quick Reset' : 'Guided Session'}
-                      </Text>
+                      <Text style={styles.catChip}>{withEmoji(item.category)}</Text>
+                      <Text style={styles.durationMetaTag}>⏱ {item.durationMinutes} min</Text>
                     </View>
                     <Text style={styles.activityTitle}>{item.title}</Text>
                     <Text style={styles.activityDesc}>{item.subtitle}</Text>
@@ -543,41 +542,36 @@ export const MindfulScreen = ({ initialSection = 'calm' }) => {
                         isSelected && { color: '#FFFFFF' },
                       ]}
                     >
-                      {isSelected ? 'Selected' : 'Load'}
+                      {isSelected ? '✓' : '▶'}
                     </Text>
                   </View>
                 </TouchableOpacity>
               );
             })}
 
-            {/* Optional Personal Session History */}
             <View style={styles.historyCard}>
               <View style={styles.historyHeaderRow}>
                 <View style={{ flex: 1 }}>
-                  <Text style={styles.sectionEyebrow}>OPTIONAL PERSONAL LOG</Text>
-                  <Text style={styles.historyTitle}>
-                    Recent Mindful Sessions ({mindfulSessionHistory.length})
-                  </Text>
+                  <Text style={styles.historyTitle}>🕒 Recent ({mindfulSessionHistory.length})</Text>
                 </View>
                 {mindfulSessionHistory.length > 0 && (
                   <TouchableOpacity
                     style={styles.clearHistoryBtn}
                     onPress={() => {
                       clearMindfulSessionHistory();
-                      showToast('Cleared personal session history.');
+                      showToast('Cleared');
                     }}
                     accessibilityRole="button"
                     accessibilityLabel="Clear personal mindful session history"
                   >
-                    <Text style={styles.clearHistoryBtnText}>Clear History</Text>
+                    <Text style={styles.clearHistoryBtnText}>Clear</Text>
                   </TouchableOpacity>
                 )}
               </View>
 
               {mindfulSessionHistory.length === 0 ? (
                 <Text style={styles.emptyHistoryText}>
-                  Completed breathing, focus, and stretch sessions appear here privately on your
-                  device.
+                  🔒 Your sessions show here (only you see them).
                 </Text>
               ) : (
                 mindfulSessionHistory.slice(0, 5).map((h) => (
@@ -585,7 +579,7 @@ export const MindfulScreen = ({ initialSection = 'calm' }) => {
                     <View style={{ flex: 1 }}>
                       <Text style={styles.historyItemTitle}>{h.title}</Text>
                       <Text style={styles.historyItemSub}>
-                        {h.category} ·{' '}
+                        {withEmoji(h.category)} ·{' '}
                         {new Date(h.completedAt).toLocaleTimeString([], {
                           hour: '2-digit',
                           minute: '2-digit',
@@ -600,15 +594,14 @@ export const MindfulScreen = ({ initialSection = 'calm' }) => {
           </>
         ) : (
           <>
-            {/* Pinned Top Voted Office Wellness Activity */}
             {selectedWinningActivity ? (
               <LinearGradient
-                colors={['#DFECE2', '#EBF3EC']}
+                colors={['#E0D2F9', '#ECE3FB']}
                 style={styles.winnerHeroCard}
               >
                 <View style={styles.winnerBadgeRow}>
                   <View style={styles.winnerBadge}>
-                    <Text style={styles.winnerBadgeText}>FEATURED GROUP ACTIVITY</Text>
+                    <Text style={styles.winnerBadgeText}>⭐ TOP PICK</Text>
                   </View>
                   <Text style={styles.winnerVoteCount}>
                     {selectedWinningActivity.votesCount} votes
@@ -620,8 +613,7 @@ export const MindfulScreen = ({ initialSection = 'calm' }) => {
                   {selectedWinningActivity.description}
                 </Text>
                 <Text style={styles.winnerMeta}>
-                  {selectedWinningActivity.suggestedTime} ·{' '}
-                  {selectedWinningActivity.location} · Proposed by{' '}
+                  🕒 {selectedWinningActivity.suggestedTime} · 📍 {selectedWinningActivity.location} · 👤{' '}
                   {selectedWinningActivity.proposedByName}
                 </Text>
 
@@ -631,15 +623,15 @@ export const MindfulScreen = ({ initialSection = 'calm' }) => {
                     onPress={async () => {
                       await triggerHapticNotification();
                       toggleJoinWellnessActivity(selectedWinningActivity.id);
-                      showToast('Updated your participation for this activity.');
+                      showToast('Updated');
                     }}
                     accessibilityRole="button"
                   >
                     <Icon name="calendar" size={14} color="#FFFFFF" />
                     <Text style={styles.joinWinnerBtnText}>
                       {selectedWinningActivity.joinedUserIds.includes(employee.id)
-                        ? `Leave Activity (${selectedWinningActivity.joinedUserIds.length} joined)`
-                        : 'Join Activity (Opt-In)'}
+                        ? `Leave · 👥 ${selectedWinningActivity.joinedUserIds.length}`
+                        : 'Join'}
                     </Text>
                   </TouchableOpacity>
 
@@ -649,20 +641,18 @@ export const MindfulScreen = ({ initialSection = 'calm' }) => {
                     accessibilityRole="button"
                     accessibilityLabel="Complete activity and view summary"
                   >
-                    <Text style={styles.hrApproveBtnText}>Finish &amp; Log ✓</Text>
+                    <Text style={styles.hrApproveBtnText}>Done ✓</Text>
                   </TouchableOpacity>
                 </View>
               </LinearGradient>
             ) : (
               <View style={styles.emptyActivityBox}>
                 <Text style={styles.emptyActivityText}>
-                  No office activities proposed yet. Tap "+ Propose" above to suggest a group walk,
-                  stretch, or mindfulness break.
+                  👥 No team breaks yet. Tap + to add one.
                 </Text>
               </View>
             )}
 
-            {/* Category Filter Pills */}
             <ScrollView
               horizontal
               showsHorizontalScrollIndicator={false}
@@ -683,14 +673,13 @@ export const MindfulScreen = ({ initialSection = 'calm' }) => {
                         active && styles.filterPillTextActive,
                       ]}
                     >
-                      {cat}
+                      {withEmoji(cat)}
                     </Text>
                   </TouchableOpacity>
                 );
               })}
             </ScrollView>
 
-            {/* Proposed Activities List */}
             {sortedActivities.map((act, idx) => {
               const hasVoted = act.voterUserIds.includes(employee.id);
               const hasJoined = act.joinedUserIds.includes(employee.id);
@@ -708,14 +697,14 @@ export const MindfulScreen = ({ initialSection = 'calm' }) => {
                   <View style={{ flex: 1 }}>
                     <View style={styles.activityTagRow}>
                       <Text style={styles.rankChip}>#{idx + 1}</Text>
-                      <Text style={styles.catChip}>{act.category}</Text>
-                      {isTopWinner && <Text style={styles.leadingTag}>Top Voted</Text>}
+                      <Text style={styles.catChip}>{withEmoji(act.category)}</Text>
+                      {isTopWinner && <Text style={styles.leadingTag}>⭐</Text>}
                     </View>
 
                     <Text style={styles.activityTitle}>{act.title}</Text>
                     <Text style={styles.activityDesc}>{act.description}</Text>
                     <Text style={styles.activityMeta}>
-                      {act.suggestedTime} · {act.location} · By {act.proposedByName}
+                      🕒 {act.suggestedTime} · 📍 {act.location} · 👤 {act.proposedByName}
                     </Text>
 
                     <View style={styles.cardBottomActions}>
@@ -734,8 +723,8 @@ export const MindfulScreen = ({ initialSection = 'calm' }) => {
                           ]}
                         >
                           {hasJoined
-                            ? `✓ Joined · Tap to Leave (${act.joinedUserIds.length})`
-                            : `+ Join (${act.joinedUserIds.length})`}
+                            ? `✓ Joined · 👥 ${act.joinedUserIds.length}`
+                            : `+ Join · 👥 ${act.joinedUserIds.length}`}
                         </Text>
                       </TouchableOpacity>
 
@@ -745,7 +734,7 @@ export const MindfulScreen = ({ initialSection = 'calm' }) => {
                           onPress={() => handleCompleteTeamActivity(act)}
                           accessibilityRole="button"
                         >
-                          <Text style={styles.completeMiniBtnText}>Complete ✓</Text>
+                          <Text style={styles.completeMiniBtnText}>Done ✓</Text>
                         </TouchableOpacity>
                       )}
                     </View>
@@ -789,7 +778,6 @@ export const MindfulScreen = ({ initialSection = 'calm' }) => {
         )}
       </ScrollView>
 
-      {/* Propose Activity Modal */}
       <Modal
         visible={proposeModalVisible}
         transparent
@@ -799,7 +787,7 @@ export const MindfulScreen = ({ initialSection = 'calm' }) => {
         <View style={styles.modalBackdrop}>
           <View style={styles.modalCard}>
             <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>Propose Office Activity</Text>
+              <Text style={styles.modalTitle}>New team break</Text>
               <TouchableOpacity
                 style={styles.closeBtn}
                 onPress={() => setProposeModalVisible(false)}
@@ -810,17 +798,17 @@ export const MindfulScreen = ({ initialSection = 'calm' }) => {
               </TouchableOpacity>
             </View>
 
-            <Text style={styles.fieldLabel}>ACTIVITY TITLE</Text>
+            <Text style={styles.fieldLabel}>NAME</Text>
             <TextInput
               style={styles.input}
               value={titleInput}
               onChangeText={setTitleInput}
-              placeholder="e.g., Afternoon Courtyard Walk"
+              placeholder="e.g. Afternoon walk"
               placeholderTextColor={colors.textMuted}
               accessibilityLabel="Activity title"
             />
 
-            <Text style={styles.fieldLabel}>DESCRIPTION</Text>
+            <Text style={styles.fieldLabel}>NOTE (OPTIONAL)</Text>
             <TextInput
               style={[styles.input, { minHeight: 56 }]}
               value={descInput}
@@ -831,7 +819,7 @@ export const MindfulScreen = ({ initialSection = 'calm' }) => {
               accessibilityLabel="Activity description"
             />
 
-            <Text style={styles.fieldLabel}>SUGGESTED TIME &amp; LOCATION</Text>
+            <Text style={styles.fieldLabel}>🕒 WHEN · 📍 WHERE</Text>
             <View style={{ flexDirection: 'row', gap: 8 }}>
               <TextInput
                 style={[styles.input, { flex: 1 }]}
@@ -847,7 +835,7 @@ export const MindfulScreen = ({ initialSection = 'calm' }) => {
               />
             </View>
 
-            <Text style={styles.fieldLabel}>CATEGORY</Text>
+            <Text style={styles.fieldLabel}>TYPE</Text>
             <View style={styles.catChipsWrap}>
               {FILTER_CATEGORIES.filter((c) => c !== 'All').map((cat) => {
                 const active = catInput === cat;
@@ -864,7 +852,7 @@ export const MindfulScreen = ({ initialSection = 'calm' }) => {
                         active && styles.filterPillTextActive,
                       ]}
                     >
-                      {cat}
+                      {withEmoji(cat)}
                     </Text>
                   </TouchableOpacity>
                 );
@@ -876,7 +864,7 @@ export const MindfulScreen = ({ initialSection = 'calm' }) => {
               onPress={handleCreateActivity}
               accessibilityRole="button"
             >
-              <Text style={styles.submitModalBtnText}>Add Activity to Board</Text>
+              <Text style={styles.submitModalBtnText}>Post</Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -899,9 +887,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    backgroundColor: '#E3EFE0',
+    backgroundColor: '#E2D3FC',
     borderWidth: 1,
-    borderColor: '#C5DEC0',
+    borderColor: '#E0D0FB',
     paddingHorizontal: 14,
     paddingVertical: 10,
     borderRadius: 14,
@@ -948,7 +936,7 @@ const styles = StyleSheet.create({
   },
   sectionToggleBar: {
     flexDirection: 'row',
-    backgroundColor: '#EFECE6',
+    backgroundColor: '#EBEBEF',
     borderRadius: 14,
     padding: 4,
     marginBottom: 14,
@@ -976,7 +964,7 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '700',
     letterSpacing: 0.8,
-    color: '#5C645E',
+    color: '#5E5E6B',
     marginBottom: 10,
   },
   playerTopBadgeRow: {
@@ -990,18 +978,18 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '700',
     color: colors.primary,
-    backgroundColor: '#EBF3EC',
+    backgroundColor: '#ECE3FB',
     paddingHorizontal: 10,
     paddingVertical: 3,
     borderRadius: 999,
   },
   guidanceStepsBox: {
     width: '100%',
-    backgroundColor: '#FAF9F5',
+    backgroundColor: '#F9F9FB',
     borderRadius: 14,
     padding: 12,
     borderWidth: 1,
-    borderColor: '#ECE9E0',
+    borderColor: '#E6E6EB',
     marginBottom: 10,
     gap: 4,
   },
@@ -1030,7 +1018,7 @@ const styles = StyleSheet.create({
   },
   librarySessionCardSelected: {
     borderColor: colors.primary,
-    backgroundColor: '#F4F8F4',
+    backgroundColor: '#F4F0FC',
   },
   durationMetaTag: {
     fontSize: 11,
@@ -1041,7 +1029,7 @@ const styles = StyleSheet.create({
     minHeight: 40,
     paddingHorizontal: 12,
     borderRadius: 10,
-    backgroundColor: '#EFECE6',
+    backgroundColor: '#EBEBEF',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1078,7 +1066,7 @@ const styles = StyleSheet.create({
     minHeight: 38,
     paddingHorizontal: 10,
     borderRadius: 8,
-    backgroundColor: '#EFECE6',
+    backgroundColor: '#EBEBEF',
     justifyContent: 'center',
   },
   clearHistoryBtnText: {
@@ -1097,7 +1085,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingVertical: 8,
     borderTopWidth: 1,
-    borderTopColor: '#F2EFE9',
+    borderTopColor: '#EEEEF2',
   },
   historyItemTitle: {
     fontSize: 13,
@@ -1119,7 +1107,7 @@ const styles = StyleSheet.create({
     padding: 16,
     borderRadius: 18,
     borderWidth: 1,
-    borderColor: '#EFECE6',
+    borderColor: '#EBEBEF',
     marginBottom: 14,
   },
   emptyActivityText: {
@@ -1131,7 +1119,7 @@ const styles = StyleSheet.create({
     borderRadius: 24,
     padding: 18,
     borderWidth: 1,
-    borderColor: '#CBE0CF',
+    borderColor: '#E0D2F9',
     marginBottom: 14,
   },
   winnerBadgeRow: {
@@ -1201,7 +1189,7 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     borderRadius: 12,
     borderWidth: 1,
-    borderColor: '#CBE0CF',
+    borderColor: '#E0D2F9',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1250,7 +1238,7 @@ const styles = StyleSheet.create({
   },
   activityCardWinnerBorder: {
     borderColor: colors.primaryGlow,
-    backgroundColor: '#F9FCF9',
+    backgroundColor: '#F9F7FE',
   },
   activityTagRow: {
     flexDirection: 'row',
@@ -1268,7 +1256,7 @@ const styles = StyleSheet.create({
     fontSize: 10.5,
     fontWeight: '600',
     color: colors.primaryGlow,
-    backgroundColor: '#EBF3EC',
+    backgroundColor: '#ECE3FB',
     paddingHorizontal: 8,
     paddingVertical: 2,
     borderRadius: 999,
@@ -1305,14 +1293,14 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 8,
     borderRadius: 10,
-    backgroundColor: '#FAF9F5',
+    backgroundColor: '#F9F9FB',
     borderWidth: 1,
     borderColor: colors.surfaceBorder,
     justifyContent: 'center',
   },
   rsvpChipJoined: {
-    backgroundColor: '#EBF3EC',
-    borderColor: '#CBE0CF',
+    backgroundColor: '#ECE3FB',
+    borderColor: '#E0D2F9',
   },
   rsvpChipText: {
     fontSize: 12,
@@ -1341,7 +1329,7 @@ const styles = StyleSheet.create({
     minHeight: 62,
     paddingVertical: 10,
     borderRadius: 14,
-    backgroundColor: '#FAF9F5',
+    backgroundColor: '#F9F9FB',
     borderWidth: 1,
     borderColor: colors.surfaceBorder,
     alignItems: 'center',
@@ -1383,12 +1371,12 @@ const styles = StyleSheet.create({
     borderRadius: 24,
     padding: 20,
     borderWidth: 1,
-    borderColor: '#CBE0CF',
+    borderColor: '#E0D2F9',
     alignItems: 'center',
     marginBottom: 16,
   },
   summaryBadge: {
-    backgroundColor: '#EBF3EC',
+    backgroundColor: '#ECE3FB',
     paddingHorizontal: 12,
     paddingVertical: 4,
     borderRadius: 999,
@@ -1421,12 +1409,12 @@ const styles = StyleSheet.create({
   },
   summaryStatBox: {
     flex: 1,
-    backgroundColor: '#FAF9F5',
+    backgroundColor: '#F9F9FB',
     borderRadius: 14,
     paddingVertical: 10,
     paddingHorizontal: 8,
     borderWidth: 1,
-    borderColor: '#ECE9E0',
+    borderColor: '#E6E6EB',
     alignItems: 'center',
   },
   summaryStatVal: {
@@ -1503,7 +1491,7 @@ const styles = StyleSheet.create({
   breathSecondaryBtn: {
     flex: 1,
     minHeight: 48,
-    backgroundColor: '#EFECE6',
+    backgroundColor: '#EBEBEF',
     borderRadius: 14,
     alignItems: 'center',
     justifyContent: 'center',
@@ -1519,9 +1507,9 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#FAF9F5',
+    backgroundColor: '#F9F9FB',
     borderWidth: 1,
-    borderColor: '#E5E1D8',
+    borderColor: '#DDDDE5',
   },
   exitSessionBtnText: {
     fontSize: 12.5,
@@ -1559,7 +1547,7 @@ const styles = StyleSheet.create({
     width: 48,
     height: 48,
     borderRadius: 24,
-    backgroundColor: '#F2EFE9',
+    backgroundColor: '#EEEEF2',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1572,7 +1560,7 @@ const styles = StyleSheet.create({
     marginBottom: 5,
   },
   input: {
-    backgroundColor: '#FAF9F5',
+    backgroundColor: '#F9F9FB',
     borderWidth: 1,
     borderColor: colors.surfaceBorder,
     borderRadius: 12,

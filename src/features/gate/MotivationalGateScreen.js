@@ -119,7 +119,7 @@ export const MotivationalGateScreen = () => {
           </Text>
 
           <LinearGradient
-            colors={['#EAF2E6', '#DCE9D6', '#EFF5EC']}
+            colors={['#E8DCFC', '#E0D0FB', '#EDE4FD']}
             style={styles.heroCard}
           >
             <View style={styles.heroTop}>
@@ -270,7 +270,7 @@ const styles = StyleSheet.create({
     gap: 5,
   },
   streakPillText: {
-    color: '#5C4934',
+    color: '#AD1F53',
     fontSize: 12,
     fontWeight: '600',
   },
@@ -292,7 +292,7 @@ const styles = StyleSheet.create({
     borderRadius: 24,
     padding: 20,
     borderWidth: 1,
-    borderColor: '#D4E4CF',
+    borderColor: '#E0D1FA',
     marginBottom: 18,
   },
   heroTop: {
@@ -328,7 +328,7 @@ const styles = StyleSheet.create({
     marginBottom: 8,
   },
   quoteAuthor: {
-    color: '#586B5A',
+    color: '#5E5E6B',
     fontSize: 12.5,
     fontWeight: '500',
   },
@@ -352,13 +352,13 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     paddingHorizontal: 14,
     borderRadius: 999,
-    backgroundColor: '#EFECE3',
+    backgroundColor: '#E9E9EE',
     justifyContent: 'center',
   },
   filterChipActive: {
-    backgroundColor: '#E7F1E5',
+    backgroundColor: '#E7DAFC',
     borderWidth: 1,
-    borderColor: '#B5D1AF',
+    borderColor: '#E0D2F9',
   },
   filterChipText: {
     color: colors.textSecondary,
@@ -366,7 +366,7 @@ const styles = StyleSheet.create({
     fontWeight: '500',
   },
   filterChipTextActive: {
-    color: '#2D5A3C',
+    color: '#431E82',
     fontWeight: '700',
   },
   stepPresetRow: {
@@ -379,14 +379,14 @@ const styles = StyleSheet.create({
     minHeight: 60,
     backgroundColor: '#FFFFFF',
     borderWidth: 1,
-    borderColor: '#E5E1D7',
+    borderColor: '#DDDDE4',
     borderRadius: 16,
     paddingVertical: 12,
     alignItems: 'center',
     justifyContent: 'center',
   },
   stepPresetBtnActive: {
-    backgroundColor: '#E7F1E5',
+    backgroundColor: '#E7DAFC',
     borderColor: colors.primary,
   },
   stepPresetNum: {
@@ -395,7 +395,7 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   stepPresetNumActive: {
-    color: '#2D5A3C',
+    color: '#431E82',
   },
   stepPresetUnit: {
     color: colors.textSecondary,

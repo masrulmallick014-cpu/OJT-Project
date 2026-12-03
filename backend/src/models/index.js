@@ -1,0 +1,17 @@
+module.exports = {
+  User: require('./User'),
+  Company: require('./Company'),
+  DailyHealthMetric: require('./DailyHealthMetric'),
+  ConsentAuditLog: require('./ConsentAuditLog'),
+  IdCardImage: require('./IdCardImage'),
+  FeedPost: require('./FeedPost'),
+  Connection: require('./Connection'),
+  DirectMessage: require('./DirectMessage'),
+  ForumPost: require('./ForumPost'),
+  ChatMessage: require('./ChatMessage'),
+  WellnessActivity: require('./WellnessActivity'),
+  Block: require('./Block'),
+  Report: require('./Report'),
+  Competition: require('./Competition'),
+  Avatar: require('./Avatar'),
+};

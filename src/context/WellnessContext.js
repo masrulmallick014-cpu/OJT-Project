@@ -1,6 +1,12 @@
+// Main app state. Every screen reads data and calls actions from here (useWellness()).
+//
+// The app runs in one of two modes, picked by EXPO_PUBLIC_API_URL in .env:
+// - server mode: data is saved in MongoDB through our backend, the phone keeps a cache
+// - offline mode: no server, everything is saved on this phone only
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { AppState, Platform } from 'react-native';
+import { AppState } from 'react-native';
+import * as Crypto from 'expo-crypto';
 import {
   calculateActiveCaloriesFromSteps,
   calculateBMI,
@@ -15,215 +21,93 @@ import {
   healthService,
 } from '../services/healthService';
 import { companyService } from '../services/companyService';
-import { apiClient, redisCluster } from '../services/apiClient';
-import { isSupabaseConfigured, supabase, supabaseEngine } from '../lib/supabase';
+import {
+  api,
+  authSession,
+  isServerConfigured,
+  API_BASE_URL,
+  checkHrAccessOffline,
+} from '../services/apiClient';
+import { communityStore } from '../lib/communityStore';
+import { getSecret, setSecret, deleteSecret } from '../lib/secureStorage';
+import { getTodayDateKey, formatRelativeTime, formatClockTime } from '../utils/time';
+import { logWarn } from '../utils/logger';
+import { computeWeeklySummary } from '../utils/weeklySummary';
+import { syncDailyReminder } from '../services/reminderService';
+import { pickProfilePhoto } from '../services/avatarService';
 import {
   DEFAULT_EMPLOYEE_PROFILE,
   INITIAL_HEALTH_METRICS,
   MOTIVATIONAL_QUOTES,
-} from '../constants/mockData';
+  NOTIFICATION_PREF_FOR,
+  DEFAULT_NOTIFICATION_PREFS,
+  DEFAULT_PERSONALIZATION_PREFS,
+  DEFAULT_CUSTOM_CHALLENGES,
+  MINDFUL_SESSIONS_LIBRARY,
+  SAMPLE_DIRECTORY_COWORKERS,
+} from '../constants/appDefaults';
+
+// screens and tests import these from here too
+export { DEFAULT_PERSONALIZATION_PREFS, DEFAULT_CUSTOM_CHALLENGES, MINDFUL_SESSIONS_LIBRARY };
 
 const AUTH_ACCOUNTS_KEY = '@pulsecorp_auth_accounts_v2';
 const ACTIVE_SESSION_KEY = '@pulsecorp_active_session_v2';
 const USER_PROFILES_KEY = '@pulsecorp_user_profiles_v2';
 const APP_STATE_STORAGE_KEY = '@pulsecorp_app_workspace_v2';
 const MIN_AGGREGATE_GROUP_SIZE = 5;
+const OFFICE_CHAT_ROOM_ID = 'room-my-office';
+const CLOUD_POLL_MS = 15000;
+const HEALTH_UPLOAD_MIN_INTERVAL_MS = 30000;
 
-const INITIAL_COMPETITION = {
-  id: 'comp-live-sprint-01',
-  title: 'Team Walking Sprint',
-  subtitle: 'Opt-in team step challenge. Every step at your own pace counts.',
-  officeScope: 'MY_OFFICE',
-  prizeBadge: 'Team Pacesetter Badge',
-  startTimeIso: new Date().toISOString(),
-  endTimeIso: new Date(Date.now() + 7 * 86400000).toISOString(),
-  remainingSeconds: 7 * 86400,
-  isEnded: false,
-  winnerEmployeeId: null,
-  winnerEmployeeName: null,
-  winnerSteps: null,
-};
+const isCloud = isServerConfigured;
+const workspaceKeyFor = (uid) => `${APP_STATE_STORAGE_KEY}_${uid}`;
+const passwordSecretKeyFor = (uid) => `pulsecorp_pw_${uid}`;
 
-const DEFAULT_NOTIFICATION_PREFS = {
-  dailyCheckInReminders: true,
-  teamActivityUpdates: true,
-  communityReplies: false,
-};
+// offline mode only: we keep a salted hash of the password in SecureStore
+async function hashLocalPassword(password, saltHex) {
+  return Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, `${saltHex}:${password}`);
+}
 
-export const DEFAULT_PERSONALIZATION_PREFS = {
-  wellnessFocus: 'balanced', // 'balanced' | 'movement' | 'calm' | 'hydration'
-  preferredReminderTime: '12:30 PM',
-  reminderFrequency: 'daily', // 'daily' | 'weekly' | 'paused'
-  showStreaksAndCheckIns: true,
-  showLeaderboardRankings: true,
-  showSocialPrompts: true,
-  keepChallengeProgressPrivate: false,
-  visibleHomeMetrics: {
-    steps: true,
-    hydration: true,
-    mindful: true,
-    heartRate: false,
-    sleep: false,
-    weeklyRecap: true,
-    teamUpdates: true,
-  },
-};
+function randomSaltHex() {
+  const bytes = Crypto.getRandomBytes(16);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
 
-export const DEFAULT_CUSTOM_CHALLENGES = [
-  {
-    id: 'chg-active-mins-team',
-    title: '20 Active Minutes Reset',
-    subtitle: 'Walk, stretch, cycle, or do desk mobility at your own pace.',
-    category: 'Active Minutes',
-    targetLabel: 'Goal: 20 active mins / day',
-    targetValue: 20,
-    unit: 'mins',
-    durationDays: 7,
-    scope: 'PRIVATE_SMALL_TEAM',
-    rules: 'Any movement counts—walking, seated stretching, cycling, or mobility.',
-    badgeLabel: 'Consistent Mover Badge',
-    createdBy: 'PulseCorp Wellness',
-  },
-];
+function makeLocalCompetition(overrides = {}) {
+  const now = Date.now();
+  return {
+    id: `comp-${now}`,
+    title: 'Team Walking Sprint',
+    subtitle: 'Opt-in team step challenge. Every step at your own pace counts.',
+    officeScope: 'MY_OFFICE',
+    prizeBadge: 'Team Pacesetter Badge',
+    startTimeIso: new Date(now).toISOString(),
+    endTimeIso: new Date(now + 7 * 86400000).toISOString(),
+    isEnded: false,
+    winnerEmployeeId: null,
+    winnerEmployeeName: null,
+    winnerSteps: null,
+    ...overrides,
+  };
+}
 
-export const MINDFUL_SESSIONS_LIBRARY = [
-  {
-    id: 'mind-box-2m',
-    title: '2-Min Box Breathing Reset',
-    category: 'Breathing',
-    durationMinutes: 2,
-    kind: 'QUICK_RESET',
-    subtitle: 'Steady 4-4-4 rhythm to settle racing thoughts between meetings.',
-    guidanceSteps: [
-      'Sit comfortably and relax your jaw and shoulders.',
-      'Inhale gently through your nose for 4 seconds.',
-      'Hold softly for 4 seconds without straining.',
-      'Exhale slowly for 4 seconds and notice the calm.',
-    ],
-  },
-  {
-    id: 'mind-stress-1m',
-    title: '1-Min Stress Reset Breath',
-    category: 'Stress Reset',
-    durationMinutes: 1,
-    kind: 'QUICK_RESET',
-    subtitle: 'Quick physiological sigh and slow exhale for busy work moments.',
-    guidanceSteps: [
-      'Take a deep breath in through your nose, then a tiny second sip of air.',
-      'Exhale slowly and completely through your mouth.',
-      'Let your shoulders drop away from your ears.',
-    ],
-  },
-  {
-    id: 'mind-focus-5m',
-    title: '5-Min Deep Focus Anchor',
-    category: 'Focus',
-    durationMinutes: 5,
-    kind: 'GUIDED_SESSION',
-    subtitle: 'Clear mental tab clutter before starting an important task.',
-    guidanceSteps: [
-      'Close unused browser tabs or turn your phone face down for 5 minutes.',
-      'Choose the single task you want to focus on next.',
-      'Follow a calm 4-second inhale and 4-second exhale rhythm.',
-      'When distracting thoughts pop up, note them neutrally and return to your breath.',
-    ],
-  },
-  {
-    id: 'mind-stretch-5m',
-    title: '5-Min Neck, Shoulder & Desk Stretch',
-    category: 'Desk Stretch',
-    durationMinutes: 5,
-    kind: 'GUIDED_SESSION',
-    subtitle: 'Gentle posture release for keyboard, mouse, and monitor fatigue.',
-    guidanceSteps: [
-      'Roll both shoulders slowly backward 5 times, then forward 5 times.',
-      'Tilt your right ear gently toward your right shoulder for 15 seconds, then switch.',
-      'Open your chest by clasping hands behind your back or stretching arms wide.',
-      'Stand up or shift weight in your chair and shake out your wrists.',
-    ],
-  },
-  {
-    id: 'mind-winddown-10m',
-    title: '10-Min Post-Workday Wind-Down',
-    category: 'Wind-Down',
-    durationMinutes: 10,
-    kind: 'GUIDED_SESSION',
-    subtitle: 'Transition ritual to leave work stress behind at the end of the day.',
-    guidanceSteps: [
-      'Write down the top 1 or 2 things you accomplished today.',
-      'Note tomorrow’s first small step so your mind doesn’t have to hold onto it tonight.',
-      'Breathe slowly and let your attention shift from work mode to personal rest.',
-    ],
-  },
-];
+// set one day in a { dateKey: value } map and keep only the last 35 days
+function withDayValue(history, dateKey, value) {
+  const next = { ...(history || {}), [dateKey]: value };
+  const keys = Object.keys(next).sort();
+  keys.slice(0, Math.max(0, keys.length - 35)).forEach((k) => delete next[k]);
+  return next;
+}
 
-const SAMPLE_DIRECTORY_COWORKERS = [
-  {
-    id: 'demo-emp-rohan',
-    employeeCode: 'DEMO-01',
-    name: 'Rohan Mehta (Demo Sample)',
-    email: 'rohan.demo@example.com',
-    role: 'Product Engineer',
-    userRole: 'EMPLOYEE',
-    officeBranch: 'Bengaluru HQ',
-    department: 'Engineering',
-    isDemo: true,
-    hrHealthConsent: false,
-    granularConsent: {
-      shareSteps: false,
-      shareHeartRateAndStress: false,
-      shareSleepAndRecovery: false,
-    },
-    lastSyncedAt: 'Demo sample',
-    metrics: {
-      steps: 6420,
-      stepsGoal: 10000,
-      bpm: 72,
-      restingBpm: 64,
-      stressLabel: 'Optimal',
-      sleepHours: '7h 20m',
-      deepSleepMinutes: 85,
-      remSleepMinutes: 95,
-      readinessScore: 84,
-      spo2Percentage: 98,
-      activeKcal: 310,
-      hourlyBpmSeries: [68, 72, 75, 71, 72],
-    },
-  },
-  {
-    id: 'demo-emp-ananya',
-    employeeCode: 'DEMO-02',
-    name: 'Ananya Rao (Demo Sample · Opted In)',
-    email: 'ananya.demo@example.com',
-    role: 'UX Researcher',
-    userRole: 'EMPLOYEE',
-    officeBranch: 'Bengaluru HQ',
-    department: 'Design & Creative',
-    isDemo: true,
-    hrHealthConsent: true,
-    granularConsent: {
-      shareSteps: true,
-      shareHeartRateAndStress: true,
-      shareSleepAndRecovery: true,
-    },
-    lastSyncedAt: 'Demo sample',
-    metrics: {
-      steps: 8150,
-      stepsGoal: 10000,
-      bpm: 70,
-      restingBpm: 62,
-      stressLabel: 'Low Rest',
-      sleepHours: '7h 45m',
-      deepSleepMinutes: 95,
-      remSleepMinutes: 105,
-      recoveryScore: 88,
-      readinessScore: 88,
-      spo2Percentage: 98,
-      activeKcal: 390,
-      hourlyBpmSeries: [65, 69, 74, 70, 68],
-    },
-  },
-];
+const secondsUntil = (iso) => Math.max(0, Math.round((new Date(iso).getTime() - Date.now()) / 1000));
+
+const EMPTY_HYDRATION = (goalMl = DEFAULT_USER_GOALS.hydrationGoalMl) => ({
+  currentMl: 0,
+  goalMl,
+  glassesCount: 0,
+  lastUpdatedAt: null,
+  dateKey: getTodayDateKey(),
+});
 
 const WellnessContext = createContext(undefined);
 
@@ -253,6 +137,27 @@ export function determineOnboardingStep(auth, profile) {
   return 'COMPLETED';
 }
 
+// fields a user is allowed to change (same list as backend/src/routes/me.js)
+function toServerProfilePatch(profile) {
+  return {
+    fullName: profile.fullName || '',
+    department: profile.department || 'Engineering',
+    jobTitle: profile.jobTitle || '',
+    heightCm: Number(profile.heightCm) || 0,
+    weightKg: Number(profile.weightKg) || 0,
+    age: Number(profile.age) || 0,
+    gender: profile.gender || 'male',
+    dateOfBirth: profile.dateOfBirth || '',
+    bmi: Number(profile.bmi) || 0,
+    bmrKcal: Number(profile.bmrKcal) || 0,
+    strideLengthMeters: Number(profile.strideLengthMeters) || 0,
+    strideLengthCm: Number(profile.strideLengthCm) || 0,
+    onboardingCompleted: Boolean(profile.onboardingCompleted),
+    healthPermissionsCompleted: Boolean(profile.healthPermissionsCompleted),
+    ...(profile.companyId ? { companyOnboardingCompleted: Boolean(profile.companyOnboardingCompleted) } : {}),
+  };
+}
+
 export const WellnessProvider = ({ children }) => {
   const [userAuth, setUserAuth] = useState(null);
   const [userProfile, setUserProfile] = useState(null);
@@ -264,22 +169,20 @@ export const WellnessProvider = ({ children }) => {
   const [employee, setEmployee] = useState(DEFAULT_EMPLOYEE_PROFILE);
   const [metrics, setMetrics] = useState(INITIAL_HEALTH_METRICS);
   const [goals, setGoals] = useState(DEFAULT_USER_GOALS);
-  const [hydration, setHydration] = useState({
-    currentMl: 0,
-    goalMl: DEFAULT_USER_GOALS.hydrationGoalMl,
-    glassesCount: 0,
-    lastUpdatedAt: null,
-  });
+  const [hydration, setHydration] = useState(() => EMPTY_HYDRATION());
+  // water per day on this phone, e.g. { "2026-11-30": 750 }
+  const [hydrationHistory, setHydrationHistory] = useState({});
+  // my last 7 days from the server (server mode only)
+  const [serverDailyMetrics, setServerDailyMetrics] = useState([]);
+  const [appBooting, setAppBooting] = useState(true);
   const [activityLogs, setActivityLogs] = useState([]);
   const [joinedChallengeIds, setJoinedChallengeIds] = useState([]);
   const [favoriteQuoteIds, setFavoriteQuoteIds] = useState([]);
   const [selectedQuoteCategory, setSelectedQuoteCategory] = useState('All');
   const [currentQuote, setCurrentQuote] = useState(MOTIVATIONAL_QUOTES[0]);
   const [isGateUnlocked, setIsGateUnlocked] = useState(true);
-  const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [activeTab, setActiveTabState] = useState('home');
   const [moveSubTab, setMoveSubTab] = useState('challenges');
-  const [rhythmRange, setRhythmRange] = useState('today');
   const [mindfulMinutes, setMindfulMinutes] = useState(0);
   const [mindfulSessionHistory, setMindfulSessionHistory] = useState([]);
   const [customChallenges, setCustomChallenges] = useState(DEFAULT_CUSTOM_CHALLENGES);
@@ -291,35 +194,28 @@ export const WellnessProvider = ({ children }) => {
   const [notificationPrefs, setNotificationPrefs] = useState(DEFAULT_NOTIFICATION_PREFS);
   const [syncState, setSyncState] = useState('idle');
 
-  // UGC Moderation, Rules Acceptance, Blocking & Reporting
+  // community rules, blocking and reporting
   const [ugcRulesAccepted, setUgcRulesAccepted] = useState(false);
   const [blockedUsers, setBlockedUsers] = useState([]);
   const [moderationReports, setModerationReports] = useState([]);
   const lastUgcActionMsRef = useRef(0);
 
-  const [wearable, setWearable] = useState({
-    id: 'wearable-native-01',
-    modelName:
-      Platform.OS === 'ios'
-        ? 'Apple HealthKit + CoreMotion'
-        : 'Google Health Connect + Pedometer',
-    brand: Platform.OS === 'ios' ? 'Apple HealthKit' : 'Health Connect',
-    provider: Platform.OS === 'ios' ? 'apple_health' : 'health_connect',
-    isConnected: false,
-    batteryLevel: 0,
-    lastSyncTimestamp: null,
-    syncStatus: 'awaiting_permission',
-  });
-
-  const [directoryEmployees, setDirectoryEmployees] = useState(SAMPLE_DIRECTORY_COWORKERS);
+  const [directoryEmployees, setDirectoryEmployees] = useState(isCloud ? [] : SAMPLE_DIRECTORY_COWORKERS);
   const [proposedActivities, setProposedActivities] = useState([]);
-  const [walkingCompetition, setWalkingCompetition] = useState(INITIAL_COMPETITION);
+  const [walkingCompetition, setWalkingCompetition] = useState(() => makeLocalCompetition());
+  const [reminderStatus, setReminderStatus] = useState(null);
   const [privacyAuditLogs, setPrivacyAuditLogs] = useState([]);
-  const [chatRooms, setChatRooms] = useState([
+  const [lastCheckInDateKey, setLastCheckInDateKey] = useState('');
+  const [aggregateInsights, setAggregateInsights] = useState(null);
+  const [communitySyncError, setCommunitySyncError] = useState(null);
+  const [usingOfflineCache, setUsingOfflineCache] = useState(false);
+  const [chatRooms] = useState([
     {
-      id: 'room-my-office',
-      name: 'Office Wellness Channel (Local Demo)',
-      subtitle: 'Local preview for team walks & wellness check-ins',
+      id: OFFICE_CHAT_ROOM_ID,
+      name: isCloud ? 'Office Wellness Channel' : 'Office Wellness Channel (Local Demo)',
+      subtitle: isCloud
+        ? 'Team walks & wellness check-ins with your coworkers'
+        : 'Local preview for team walks & wellness check-ins',
       type: 'OFFICE_GROUP',
       officeBranch: 'Corporate Workspace',
       onlineCount: 1,
@@ -334,6 +230,21 @@ export const WellnessProvider = ({ children }) => {
   profileRef.current = userProfile;
   const goalsRef = useRef(goals);
   goalsRef.current = goals;
+  // refs so timers always read the latest values
+  const metricsRef = useRef(metrics);
+  metricsRef.current = metrics;
+  const hydrationRef = useRef(hydration);
+  hydrationRef.current = hydration;
+  const hydrationHistoryRef = useRef(hydrationHistory);
+  hydrationHistoryRef.current = hydrationHistory;
+  const mindfulHistoryRef = useRef(mindfulSessionHistory);
+  mindfulHistoryRef.current = mindfulSessionHistory;
+  const notificationPrefsRef = useRef(notificationPrefs);
+  notificationPrefsRef.current = notificationPrefs;
+  const workspaceUidRef = useRef(null); // whose workspace is loaded right now
+  const lastHealthUploadMsRef = useRef(0);
+  const healthUploadTimerRef = useRef(null);
+  const previousCloudSnapshotRef = useRef({ activityIds: null, replyCounts: null, incomingIds: null });
 
   const setActiveTab = useCallback((tabKey) => {
     if (tabKey === 'leaderboard') {
@@ -374,6 +285,14 @@ export const WellnessProvider = ({ children }) => {
       name: profile.fullName || profile.email.split('@')[0],
       email: profile.email,
       role: profile.jobTitle || 'Employee',
+      // role always comes from the server. offline accounts are normal employees.
+      userRole: isCloud && profile.role === 'HR_ADMIN' ? 'HR_ADMIN' : 'EMPLOYEE',
+      ...(isCloud && profile.streak
+        ? {
+            currentStreakDays: profile.streak.current || 0,
+            longestStreakDays: profile.streak.longest || 0,
+          }
+        : {}),
       companyId: profile.companyId,
       companyName: profile.companyName || 'Unassigned Company',
       officeBranch: profile.companyName || 'Corporate Workspace',
@@ -385,6 +304,8 @@ export const WellnessProvider = ({ children }) => {
       verificationStatus: profile.verificationStatus,
     }));
 
+    // in server mode the coworker list is loaded from the backend
+    if (isCloud) return;
     setDirectoryEmployees((prev) => {
       const existingRecord = prev.find((d) => d.id === profile.uid);
       const hrConsentValue =
@@ -440,141 +361,279 @@ export const WellnessProvider = ({ children }) => {
     });
   }, []);
 
-  const persistUserProfile = useCallback(async (profile) => {
+  // save profile on the phone so the app can open offline
+  const saveProfileLocally = useCallback(async (profile) => {
     setUserProfile(profile);
     profileRef.current = profile;
+    communityStore.setCurrentUser(profile);
     try {
       const raw = await AsyncStorage.getItem(USER_PROFILES_KEY);
       const map = raw ? JSON.parse(raw) : {};
       map[profile.uid] = profile;
       await AsyncStorage.setItem(USER_PROFILES_KEY, JSON.stringify(map));
-    } catch {
-      // ignore storage error
+    } catch (err) {
+      logWarn('profile.saveLocal', err);
     }
+    return profile;
   }, []);
+
+  // use the server profile but keep phone-only fields (like the ID photo preview)
+  const applyServerProfile = useCallback(
+    async (serverProfile) => {
+      const previous = profileRef.current;
+      const merged = {
+        ...serverProfile,
+        idCardUri: previous?.uid === serverProfile.uid ? previous.idCardUri || null : null,
+      };
+      await saveProfileLocally(merged);
+      if (serverProfile.goals) setGoals((prev) => ({ ...prev, ...serverProfile.goals }));
+      if (serverProfile.streak) setLastCheckInDateKey(serverProfile.streak.lastCheckInDateKey || '');
+      setUgcRulesAccepted(Boolean(serverProfile.ugcRulesAcceptedAt));
+      return merged;
+    },
+    [saveProfileLocally],
+  );
+
+  // save a profile change. in server mode we send it to the backend and use what it returns,
+  // because the server ignores fields the user can't change (like role)
+  const persistUserProfile = useCallback(
+    async (profile) => {
+      await saveProfileLocally(profile);
+      if (!isCloud) return profile;
+      const res = await api.updateMe(toServerProfilePatch(profile));
+      return applyServerProfile(res.profile);
+    },
+    [applyServerProfile, saveProfileLocally],
+  );
+
+  const resetWorkspaceState = useCallback(() => {
+    setGoals(DEFAULT_USER_GOALS);
+    setHydration(EMPTY_HYDRATION());
+    setHydrationHistory({});
+    setServerDailyMetrics([]);
+    setActivityLogs([]);
+    setJoinedChallengeIds([]);
+    setProposedActivities([]);
+    setChatMessages([]);
+    setForumPosts([]);
+    setNotificationPrefs(DEFAULT_NOTIFICATION_PREFS);
+    setNotifications([]);
+    setUgcRulesAccepted(false);
+    setBlockedUsers([]);
+    setModerationReports([]);
+    setMindfulSessionHistory([]);
+    setMindfulMinutes(0);
+    setCustomChallenges(DEFAULT_CUSTOM_CHALLENGES);
+    setPersonalizationPrefs(DEFAULT_PERSONALIZATION_PREFS);
+    setHealthSyncPaused(false);
+    setLastCheckInDateKey('');
+    setWalkingCompetition(makeLocalCompetition());
+    setPrivacyAuditLogs([]);
+    setDirectoryEmployees(isCloud ? [] : SAMPLE_DIRECTORY_COWORKERS);
+    setAggregateInsights(null);
+    setCompanyRoster([]);
+    previousCloudSnapshotRef.current = { activityIds: null, replyCounts: null, incomingIds: null };
+  }, []);
+
+  // load one user's saved data from the phone.
+  // every account has its own key, so two people on the same phone don't see each other's data
+  const loadWorkspaceFor = useCallback(
+    async (uid) => {
+      workspaceUidRef.current = uid;
+      resetWorkspaceState();
+      try {
+        let raw = await AsyncStorage.getItem(workspaceKeyFor(uid));
+        if (!raw) {
+          // move data from the old key that older versions used
+          const legacy = await AsyncStorage.getItem(APP_STATE_STORAGE_KEY);
+          if (legacy) {
+            raw = legacy;
+            await AsyncStorage.setItem(workspaceKeyFor(uid), legacy);
+            await AsyncStorage.removeItem(APP_STATE_STORAGE_KEY);
+          }
+        }
+        if (!raw || workspaceUidRef.current !== uid) return;
+        const ws = JSON.parse(raw);
+
+        // personal data (saved on the phone in both modes)
+        if (ws.goals) setGoals((prev) => ({ ...prev, ...ws.goals }));
+        if (ws.hydration) {
+          // water resets every day
+          setHydration(
+            ws.hydration.dateKey === getTodayDateKey()
+              ? ws.hydration
+              : EMPTY_HYDRATION(ws.hydration.goalMl || DEFAULT_USER_GOALS.hydrationGoalMl),
+          );
+        }
+        if (ws.hydrationHistory && typeof ws.hydrationHistory === 'object') {
+          setHydrationHistory(ws.hydrationHistory);
+        } else if (ws.hydration?.dateKey && ws.hydration.currentMl > 0) {
+          // old saved data has no history yet, so keep at least the last day
+          setHydrationHistory({ [ws.hydration.dateKey]: ws.hydration.currentMl });
+        }
+        if (ws.activityLogs) setActivityLogs(ws.activityLogs);
+        if (ws.joinedChallengeIds) setJoinedChallengeIds(ws.joinedChallengeIds);
+        if (ws.notificationPrefs) setNotificationPrefs({ ...DEFAULT_NOTIFICATION_PREFS, ...ws.notificationPrefs });
+        if (Array.isArray(ws.notifications)) setNotifications(ws.notifications);
+        if (Array.isArray(ws.mindfulSessionHistory)) setMindfulSessionHistory(ws.mindfulSessionHistory);
+        if (typeof ws.mindfulMinutes === 'number') setMindfulMinutes(ws.mindfulMinutes);
+        if (Array.isArray(ws.customChallenges) && ws.customChallenges.length > 0) {
+          setCustomChallenges(ws.customChallenges);
+        }
+        if (ws.personalizationPrefs) {
+          setPersonalizationPrefs((prev) => ({
+            ...prev,
+            ...ws.personalizationPrefs,
+            visibleHomeMetrics: {
+              ...prev.visibleHomeMetrics,
+              ...(ws.personalizationPrefs.visibleHomeMetrics || {}),
+            },
+          }));
+        }
+        if (ws.healthSyncPaused !== undefined) setHealthSyncPaused(Boolean(ws.healthSyncPaused));
+
+        // shared data (in server mode this comes from the backend)
+        if (!isCloud) {
+          if (ws.proposedActivities) setProposedActivities(ws.proposedActivities);
+          if (ws.chatMessages) setChatMessages(ws.chatMessages);
+          if (ws.forumPosts) setForumPosts(ws.forumPosts);
+          if (ws.ugcRulesAccepted !== undefined) setUgcRulesAccepted(Boolean(ws.ugcRulesAccepted));
+          if (Array.isArray(ws.blockedUsers)) setBlockedUsers(ws.blockedUsers);
+          if (Array.isArray(ws.moderationReports)) setModerationReports(ws.moderationReports);
+          if (Array.isArray(ws.privacyAuditLogs)) setPrivacyAuditLogs(ws.privacyAuditLogs);
+          if (ws.walkingCompetition?.endTimeIso) setWalkingCompetition(ws.walkingCompetition);
+          if (ws.streak) {
+            setLastCheckInDateKey(ws.streak.lastCheckInDateKey || '');
+            setEmployee((prev) => ({
+              ...prev,
+              currentStreakDays: ws.streak.current || 0,
+              longestStreakDays: ws.streak.longest || 0,
+            }));
+          }
+        }
+      } catch (err) {
+        logWarn('workspace.load', err);
+      }
+    },
+    [resetWorkspaceState],
+  );
 
   useEffect(() => {
     const bootstrap = async () => {
       try {
-        const [
-          loadedPerms,
-          loadedCompanies,
-          sessionRaw,
-          profilesRaw,
-          workspaceRaw,
-          accountsRaw,
-        ] = await Promise.all([
+        const [loadedPerms, sessionRaw, profilesRaw, accountsRaw] = await Promise.all([
           healthService.loadCachedPermissions(),
-          companyService.getCompanies(),
           AsyncStorage.getItem(ACTIVE_SESSION_KEY),
           AsyncStorage.getItem(USER_PROFILES_KEY),
-          AsyncStorage.getItem(APP_STATE_STORAGE_KEY),
           AsyncStorage.getItem(AUTH_ACCOUNTS_KEY),
         ]);
-
-        // Security migration: Purge any legacy passwordHash fields from local AsyncStorage
-        if (accountsRaw) {
-          try {
-            const parsedAccounts = JSON.parse(accountsRaw);
-            if (Array.isArray(parsedAccounts) && parsedAccounts.some((a) => a.passwordHash)) {
-              const sanitized = parsedAccounts.map(({ uid, email, createdAt, authMode }) => ({
-                uid,
-                email,
-                authMode: authMode || 'LOCAL_DEVICE_DEMO',
-                createdAt,
-              }));
-              await AsyncStorage.setItem(AUTH_ACCOUNTS_KEY, JSON.stringify(sanitized));
-            }
-          } catch {
-            // ignore
-          }
-        }
-
-        setCompanies(loadedCompanies);
         setLiveDiagnostics((prev) => ({ ...prev, permissions: loadedPerms }));
+        const profilesMap = profilesRaw ? JSON.parse(profilesRaw) : {};
+        const cachedSession = sessionRaw ? JSON.parse(sessionRaw) : null;
 
-        if (workspaceRaw) {
-          const ws = JSON.parse(workspaceRaw);
-          if (ws.goals) setGoals(ws.goals);
-          if (ws.hydration) setHydration(ws.hydration);
-          if (ws.activityLogs) setActivityLogs(ws.activityLogs);
-          if (ws.joinedChallengeIds) setJoinedChallengeIds(ws.joinedChallengeIds);
-          if (ws.proposedActivities) setProposedActivities(ws.proposedActivities);
-          if (ws.chatMessages) setChatMessages(ws.chatMessages);
-          if (ws.forumPosts) setForumPosts(ws.forumPosts);
-          if (ws.notificationPrefs) setNotificationPrefs(ws.notificationPrefs);
-          if (ws.ugcRulesAccepted !== undefined) setUgcRulesAccepted(Boolean(ws.ugcRulesAccepted));
-          if (Array.isArray(ws.blockedUsers)) setBlockedUsers(ws.blockedUsers);
-          if (Array.isArray(ws.moderationReports)) setModerationReports(ws.moderationReports);
-          if (Array.isArray(ws.mindfulSessionHistory)) {
-            setMindfulSessionHistory(ws.mindfulSessionHistory);
+        // server mode: ask the backend who is logged in
+        if (isCloud) {
+          const token = await authSession.load();
+          if (!token) {
+            setOnboardingStep('AUTH');
+            return;
           }
-          if (typeof ws.mindfulMinutes === 'number') {
-            setMindfulMinutes(ws.mindfulMinutes);
-          }
-          if (Array.isArray(ws.customChallenges) && ws.customChallenges.length > 0) {
-            setCustomChallenges(ws.customChallenges);
-          }
-          if (ws.personalizationPrefs) {
-            setPersonalizationPrefs((prev) => ({
-              ...prev,
-              ...ws.personalizationPrefs,
-              visibleHomeMetrics: {
-                ...prev.visibleHomeMetrics,
-                ...(ws.personalizationPrefs.visibleHomeMetrics || {}),
-              },
-            }));
-          }
-          if (ws.healthSyncPaused !== undefined) {
-            setHealthSyncPaused(Boolean(ws.healthSyncPaused));
-          }
-        }
-
-        if (sessionRaw) {
-          const auth = JSON.parse(sessionRaw);
-          if (auth && auth.isAuthenticated && auth.uid) {
-            // Check session expiration if expiresAt is present
-            if (auth.expiresAt && new Date(auth.expiresAt).getTime() < Date.now()) {
+          let profile = null;
+          let offline = false;
+          try {
+            profile = (await api.getMe()).profile;
+          } catch (err) {
+            if (err?.status === 401) {
               await AsyncStorage.removeItem(ACTIVE_SESSION_KEY);
               setOnboardingStep('AUTH');
               return;
             }
-            setUserAuth(auth);
-            const profilesMap = profilesRaw ? JSON.parse(profilesRaw) : {};
-            const prof = profilesMap[auth.uid] || null;
-            if (prof) {
-              setUserProfile(prof);
-              profileRef.current = prof;
-              syncEmployeeStateFromProfile(prof, INITIAL_HEALTH_METRICS);
-              if (prof.companyId) {
-                const leaderboard = await companyService.getVerifiedCompanyLeaderboard(
-                  prof.companyId,
-                );
-                setCompanyRoster(leaderboard);
-              }
+            // server is down, so open with the cached data
+            logWarn('bootstrap.getMe', err);
+            profile = cachedSession?.uid ? profilesMap[cachedSession.uid] : null;
+            if (!profile) {
+              setOnboardingStep('AUTH');
+              return;
             }
-            setOnboardingStep(determineOnboardingStep(auth, prof));
+            offline = true;
+          }
+          const session = {
+            uid: profile.uid,
+            email: profile.email,
+            isAuthenticated: true,
+            authMode: 'SERVER',
+            lastLoginAt: cachedSession?.lastLoginAt || new Date().toISOString(),
+          };
+          await AsyncStorage.setItem(ACTIVE_SESSION_KEY, JSON.stringify(session));
+          setUserAuth(session);
+          setUsingOfflineCache(offline);
+          await loadWorkspaceFor(profile.uid);
+          const prof = offline ? await saveProfileLocally(profile) : await applyServerProfile(profile);
+          syncEmployeeStateFromProfile(prof, INITIAL_HEALTH_METRICS);
+          setOnboardingStep(determineOnboardingStep(session, prof));
+          return;
+        }
+
+        // offline mode
+        // older versions saved a weak password hash in AsyncStorage, remove it
+        if (accountsRaw) {
+          const parsedAccounts = JSON.parse(accountsRaw);
+          if (Array.isArray(parsedAccounts) && parsedAccounts.some((a) => a.passwordHash)) {
+            const sanitized = parsedAccounts.map(({ uid, email, createdAt, authMode }) => ({
+              uid,
+              email,
+              authMode: authMode || 'LOCAL_DEVICE_DEMO',
+              createdAt,
+            }));
+            await AsyncStorage.setItem(AUTH_ACCOUNTS_KEY, JSON.stringify(sanitized));
           }
         }
-      } catch {
-        // ignore bootstrap error
+        setCompanies(await companyService.getCompanies());
+
+        if (cachedSession?.isAuthenticated && cachedSession.uid) {
+          if (cachedSession.expiresAt && new Date(cachedSession.expiresAt).getTime() < Date.now()) {
+            await AsyncStorage.removeItem(ACTIVE_SESSION_KEY);
+            setOnboardingStep('AUTH');
+            return;
+          }
+          setUserAuth(cachedSession);
+          await loadWorkspaceFor(cachedSession.uid);
+          const prof = profilesMap[cachedSession.uid] || null;
+          if (prof) {
+            await saveProfileLocally(prof);
+            syncEmployeeStateFromProfile(prof, INITIAL_HEALTH_METRICS);
+            if (prof.companyId) {
+              setCompanyRoster(await companyService.getVerifiedCompanyLeaderboard(prof.companyId));
+            }
+          }
+          setOnboardingStep(determineOnboardingStep(cachedSession, prof));
+        }
+      } catch (err) {
+        logWarn('bootstrap', err);
+      } finally {
+        setAppBooting(false);
       }
     };
     bootstrap();
-  }, [syncEmployeeStateFromProfile]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const persistWorkspace = useCallback(
     async (overrides = {}) => {
+      const uid = workspaceUidRef.current;
+      if (!uid) return;
       try {
         const payload = {
           goals,
           hydration,
+          hydrationHistory,
           activityLogs,
           joinedChallengeIds,
           proposedActivities,
           chatMessages,
           forumPosts,
           notificationPrefs,
+          notifications,
           ugcRulesAccepted,
           blockedUsers,
           moderationReports,
@@ -583,11 +642,18 @@ export const WellnessProvider = ({ children }) => {
           customChallenges,
           personalizationPrefs,
           healthSyncPaused,
+          privacyAuditLogs,
+          walkingCompetition,
+          streak: {
+            current: employee.currentStreakDays,
+            longest: employee.longestStreakDays,
+            lastCheckInDateKey,
+          },
           ...overrides,
         };
-        await AsyncStorage.setItem(APP_STATE_STORAGE_KEY, JSON.stringify(payload));
-      } catch {
-        // ignore
+        await AsyncStorage.setItem(workspaceKeyFor(uid), JSON.stringify(payload));
+      } catch (err) {
+        logWarn('workspace.save', err);
       }
     },
     [
@@ -595,19 +661,91 @@ export const WellnessProvider = ({ children }) => {
       blockedUsers,
       chatMessages,
       customChallenges,
+      employee.currentStreakDays,
+      employee.longestStreakDays,
       forumPosts,
       goals,
       healthSyncPaused,
       hydration,
+      hydrationHistory,
       joinedChallengeIds,
+      lastCheckInDateKey,
       mindfulMinutes,
       mindfulSessionHistory,
       moderationReports,
       notificationPrefs,
+      notifications,
       personalizationPrefs,
+      privacyAuditLogs,
       proposedActivities,
       ugcRulesAccepted,
+      walkingCompetition,
     ],
+  );
+
+  // persistWorkspace changes whenever saved data changes. Helpers that only need to *call* it
+  // read it from this ref, so they stay the same function and don't restart timers.
+  const persistWorkspaceRef = useRef(persistWorkspace);
+  persistWorkspaceRef.current = persistWorkspace;
+
+  // show an in-app notification (if the user's setting allows it) and save it
+  const addNotification = useCallback(({ key, kind = 'reminder', title, body, targetTab = null }) => {
+    const prefKey = NOTIFICATION_PREF_FOR[kind];
+    if (prefKey && !notificationPrefsRef.current[prefKey]) return;
+    setNotifications((prev) => {
+      if (key && prev.some((n) => n.key === key)) return prev; // already shown
+      const next = [
+        { id: `ntf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, key, kind, title, body, targetTab, read: false, createdAt: new Date().toISOString() },
+        ...prev,
+      ].slice(0, 30);
+      persistWorkspaceRef.current({ notifications: next });
+      return next;
+    });
+  }, []);
+
+  // upload today's numbers to the server.
+  // max once every 30 seconds, calls in between are merged into one upload
+  const uploadTodayHealth = useCallback(
+    async ({ force = false } = {}) => {
+      if (!isCloud || !profileRef.current) return;
+      const elapsed = Date.now() - lastHealthUploadMsRef.current;
+      if (!force && elapsed < HEALTH_UPLOAD_MIN_INTERVAL_MS) {
+        if (!healthUploadTimerRef.current) {
+          healthUploadTimerRef.current = setTimeout(() => {
+            healthUploadTimerRef.current = null;
+            uploadTodayHealth({ force: true });
+          }, HEALTH_UPLOAD_MIN_INTERVAL_MS - elapsed);
+        }
+        return;
+      }
+      lastHealthUploadMsRef.current = Date.now();
+      const m = metricsRef.current;
+      const today = getTodayDateKey();
+      const water = hydrationRef.current;
+      const mindfulToday = (mindfulHistoryRef.current || [])
+        .filter((s) => getTodayDateKey(new Date(s.completedAt)) === today)
+        .reduce((sum, s) => sum + (s.durationMinutes || 0), 0);
+      try {
+        healthService.setCloudSyncStatus('SYNCING');
+        await api.putDailyMetrics({
+          dateKey: today,
+          steps: m.steps.current,
+          distanceKm: m.steps.distanceKm,
+          activeCaloriesKcal: m.activeCalories.burnedKcal,
+          hydrationMl: water.dateKey === today ? water.currentMl : 0,
+          mindfulMinutes: mindfulToday,
+          currentBpm: m.heartRate.hasReading ? m.heartRate.currentBpm : null,
+          restingBpm: m.heartRate.hasReading ? m.heartRate.restingBpm : null,
+          sleepMinutes: m.sleep.hasReading ? m.sleep.totalMinutes : null,
+          syncSource: m.syncSource || 'pedometer_live',
+        });
+        healthService.setCloudSyncStatus('SYNCED_TO_SERVER', new Date().toISOString());
+      } catch (err) {
+        logWarn('health.upload', err);
+        healthService.setCloudSyncStatus(err?.code === 'NETWORK' ? 'OFFLINE_WILL_RETRY' : 'SERVER_REJECTED');
+      }
+    },
+    [],
   );
 
   const updateNotificationPrefs = useCallback(
@@ -629,6 +767,9 @@ export const WellnessProvider = ({ children }) => {
         persistWorkspace({ goals: nextGoals });
         return nextGoals;
       });
+      if (isCloud) {
+        api.updateMe({ goals: { dailyStepsGoal: safeGoal } }).catch((err) => logWarn('goals.save', err));
+      }
       setMetrics((prev) => {
         const pct = Math.min(
           100,
@@ -662,17 +803,12 @@ export const WellnessProvider = ({ children }) => {
       setLiveDiagnostics(diag);
       syncEmployeeStateFromProfile(activeProfile, syncedMetrics);
 
-      setWearable((prev) => ({
-        ...prev,
-        isConnected:
-          diag.sensorStatus === 'LIVE_PEDOMETER_STREAMING' ||
-          diag.nativeHealthStoreStatus === 'CONNECTED',
-        lastSyncTimestamp: syncedMetrics.lastSyncedAt,
-        syncStatus:
-          diag.sensorStatus === 'LIVE_PEDOMETER_STREAMING' ? 'live' : 'synced',
-      }));
-
-      if (activeProfile.companyId) {
+      metricsRef.current = syncedMetrics;
+      if (isCloud) {
+        // server mode: upload, the leaderboard is read back from the server
+        uploadTodayHealth();
+      } else if (activeProfile.companyId) {
+        // offline mode: leaderboard only has accounts on this phone
         const weeklyTotal = (syncedMetrics.steps.weeklyTrend || []).reduce(
           (sum, d) => sum + d.steps,
           0,
@@ -685,22 +821,15 @@ export const WellnessProvider = ({ children }) => {
           syncedMetrics.steps.distanceKm,
         );
         setCompanyRoster(updatedRoster);
-
-        await apiClient.syncHealthBatch({
-          userId: activeProfile.uid,
-          officeBranch: activeProfile.companyName || 'Corporate Workspace',
-          competitionId: walkingCompetition.id,
-          steps: syncedMetrics.steps.current,
-          idempotencyKey: `sync-${Math.floor(Date.now() / 10000)}`,
-        });
       }
       setSyncState('success');
       setTimeout(() => setSyncState('idle'), 800);
-    } catch {
+    } catch (err) {
+      logWarn('health.sync', err);
       setSyncState('failed');
       setTimeout(() => setSyncState('idle'), 1200);
     }
-  }, [syncEmployeeStateFromProfile, walkingCompetition.id]);
+  }, [syncEmployeeStateFromProfile, uploadTodayHealth]);
 
   useEffect(() => {
     if (
@@ -735,10 +864,13 @@ export const WellnessProvider = ({ children }) => {
             lastSyncedAt: new Date().toISOString(),
           };
           syncEmployeeStateFromProfile(userProfile, nextMetrics);
+          metricsRef.current = nextMetrics;
           return nextMetrics;
         });
 
-        if (userProfile.companyId) {
+        if (isCloud) {
+          uploadTodayHealth();
+        } else if (userProfile.companyId) {
           const weeklyTotal = (stepMetrics.weeklyTrend || []).reduce(
             (sum, d) => sum + d.steps,
             0,
@@ -784,10 +916,12 @@ export const WellnessProvider = ({ children }) => {
     healthSyncPaused,
     runNativeStoreSync,
     syncEmployeeStateFromProfile,
+    uploadTodayHealth,
   ]);
 
+  // offline leaderboard. in server mode it is polled below
   useEffect(() => {
-    if (!userProfile?.companyId) return;
+    if (isCloud || !userProfile?.companyId) return undefined;
     const unsubscribe = companyService.subscribeToCompanyLeaderboard(
       userProfile.companyId,
       (liveMembers) => {
@@ -799,21 +933,213 @@ export const WellnessProvider = ({ children }) => {
     };
   }, [userProfile?.companyId]);
 
-  useEffect(() => {
-    if (walkingCompetition.isEnded) return;
-    const timer = setInterval(() => {
-      setWalkingCompetition((prev) => {
-        if (prev.isEnded || prev.remainingSeconds <= 1) return prev;
-        return { ...prev, remainingSeconds: prev.remainingSeconds - 1 };
-      });
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [walkingCompetition.isEnded]);
+  // server mode: reload company data every 15 seconds
+  // (leaderboard, challenge, coworkers, averages, forum, chat, activities)
+  const refreshCompanyDataFromServer = useCallback(async () => {
+    const profile = profileRef.current;
+    if (!isCloud || !profile?.companyId) return;
+    const today = getTodayDateKey();
+    const results = await Promise.allSettled([
+      api.getLeaderboard(today),
+      api.getCompetition(),
+      api.getMembers(),
+      api.getAggregate(today),
+      api.getForumPosts(),
+      api.getChatMessages(OFFICE_CHAT_ROOM_ID),
+      api.getActivities(),
+      api.getBlocks(),
+      api.getReports(),
+    ]);
+    const [board, comp, members, agg, forum, chat, activities, blocks, reports] = results.map((r) =>
+      r.status === 'fulfilled' ? r.value : null,
+    );
+    const firstError = results.find((r) => r.status === 'rejected');
+    if (firstError) logWarn('cloud.refresh', firstError.reason);
 
-  // ==========================================================================
-  // 1. Account Sign Up, Login, Session & Complete Account Deletion
-  //    SECURITY NOTE: Never stores plaintext or hashed passwords in AsyncStorage.
-  // ==========================================================================
+    if (board) setCompanyRoster(board.members);
+    if (comp) setWalkingCompetition((prev) => ({ ...comp.competition, officeScope: prev.officeScope }));
+    if (members) setDirectoryEmployees(members.members);
+    if (agg) setAggregateInsights(agg);
+    if (blocks) setBlockedUsers(blocks.blockedUsers);
+    if (reports) setModerationReports(reports.reports);
+    if (chat) {
+      setChatMessages(
+        chat.messages.map((m) => ({ ...m, timestamp: formatClockTime(m.createdAt) })),
+      );
+    }
+
+    const snapshot = previousCloudSnapshotRef.current;
+    if (forum) {
+      setForumPosts(forum.posts);
+      // notify about new replies on my posts (skip the first load)
+      const replyCounts = new Map(forum.posts.filter((p) => p.isMine).map((p) => [p.id, p.replies.length]));
+      if (snapshot.replyCounts) {
+        forum.posts
+          .filter((p) => p.isMine && replyCounts.get(p.id) > (snapshot.replyCounts.get(p.id) ?? replyCounts.get(p.id)))
+          .forEach((p) =>
+            addNotification({
+              key: `reply-${p.id}-${replyCounts.get(p.id)}`,
+              kind: 'community',
+              title: 'New reply on your post',
+              body: `Someone replied to "${p.title}".`,
+              targetTab: 'community',
+            }),
+          );
+      }
+      snapshot.replyCounts = replyCounts;
+    }
+    if (activities) {
+      setProposedActivities(activities.activities);
+      const ids = new Set(activities.activities.map((a) => a.id));
+      if (snapshot.activityIds) {
+        activities.activities
+          .filter((a) => !snapshot.activityIds.has(a.id) && a.proposedById !== profile.uid)
+          .forEach((a) =>
+            addNotification({
+              key: `activity-${a.id}`,
+              kind: 'team',
+              title: 'New team activity proposed',
+              body: `${a.proposedByName} suggested "${a.title}" (${a.suggestedTime}).`,
+              targetTab: 'activities',
+            }),
+          );
+      }
+      snapshot.activityIds = ids;
+    }
+  }, [addNotification]);
+
+  // the timer calls the newest version through a ref, so it only restarts when the user or company changes
+  const refreshCompanyDataRef = useRef(refreshCompanyDataFromServer);
+  refreshCompanyDataRef.current = refreshCompanyDataFromServer;
+  useEffect(() => {
+    if (!isCloud || onboardingStep !== 'COMPLETED' || !userProfile?.companyId) return undefined;
+    const run = () => refreshCompanyDataRef.current();
+    run();
+    const timer = setInterval(run, CLOUD_POLL_MS);
+    const appStateSub = AppState.addEventListener('change', (next) => {
+      if (next === 'active') run();
+    });
+    return () => {
+      clearInterval(timer);
+      appStateSub.remove();
+    };
+  }, [onboardingStep, userProfile?.companyId]);
+
+  // server mode: company list for onboarding
+  useEffect(() => {
+    if (!isCloud || !userAuth?.isAuthenticated) return;
+    api
+      .listCompanies()
+      .then((res) => setCompanies(res.companies))
+      .catch((err) => logWarn('companies.load', err));
+  }, [userAuth?.isAuthenticated, onboardingStep]);
+
+  // server mode: my last 7 days, so the weekly recap also counts other phones
+  useEffect(() => {
+    if (!isCloud || onboardingStep !== 'COMPLETED' || !userProfile?.uid) return undefined;
+    const load = () =>
+      api
+        .getDailyMetrics(getTodayDateKey(), 7)
+        .then((res) => setServerDailyMetrics(res.metrics))
+        .catch((err) => logWarn('health.history', err));
+    load();
+    const timer = setInterval(load, 60000);
+    return () => clearInterval(timer);
+  }, [onboardingStep, userProfile?.uid]);
+
+  // opened from cache? try the server again every 30 seconds
+  useEffect(() => {
+    if (!isCloud || !usingOfflineCache) return undefined;
+    const timer = setInterval(async () => {
+      try {
+        const res = await api.getMe();
+        const prof = await applyServerProfile(res.profile);
+        syncEmployeeStateFromProfile(prof, metricsRef.current);
+        setUsingOfflineCache(false);
+      } catch (err) {
+        logWarn('offline.retry', err);
+      }
+    }, 30000);
+    return () => clearInterval(timer);
+  }, [applyServerProfile, syncEmployeeStateFromProfile, usingOfflineCache]);
+
+  // daily reminder notification, based on settings
+  useEffect(() => {
+    if (onboardingStep !== 'COMPLETED') return;
+    const enabled =
+      Boolean(notificationPrefs.dailyCheckInReminders) && personalizationPrefs?.reminderFrequency !== 'paused';
+    syncDailyReminder({
+      enabled,
+      timeLabel: personalizationPrefs?.preferredReminderTime,
+      askPermission: enabled,
+    }).then((res) => setReminderStatus(res.status));
+  }, [
+    onboardingStep,
+    notificationPrefs.dailyCheckInReminders,
+    personalizationPrefs?.preferredReminderTime,
+    personalizationPrefs?.reminderFrequency,
+  ]);
+
+  // "keep my progress private" hides me from the company leaderboard
+  useEffect(() => {
+    if (!isCloud || !userProfile?.uid || onboardingStep !== 'COMPLETED') return;
+    const wantHidden = Boolean(personalizationPrefs?.keepChallengeProgressPrivate);
+    if (Boolean(userProfile.hideFromLeaderboard) === wantHidden) return;
+    api
+      .updateMe({ hideFromLeaderboard: wantHidden })
+      .then((res) => applyServerProfile(res.profile))
+      .catch((err) => logWarn('leaderboard.privacy', err));
+  }, [
+    applyServerProfile,
+    onboardingStep,
+    personalizationPrefs?.keepChallengeProgressPrivate,
+    userProfile?.hideFromLeaderboard,
+    userProfile?.uid,
+  ]);
+
+  // new day: reset water and remind to check in (once a day)
+  useEffect(() => {
+    if (onboardingStep !== 'COMPLETED') return undefined;
+    const checkDay = () => {
+      const today = getTodayDateKey();
+      setHydration((prev) => (prev.dateKey === today ? prev : EMPTY_HYDRATION(prev.goalMl)));
+      if (lastCheckInDateKey !== today && new Date().getHours() >= 11) {
+        addNotification({
+          key: `checkin-reminder-${today}`,
+          kind: 'reminder',
+          title: 'Time for a quick check-in',
+          body: 'Take a 2-minute breathing pause, drink some water, or go for a short walk.',
+          targetTab: 'calm',
+        });
+      }
+    };
+    checkDay();
+    const timer = setInterval(checkDay, 60000);
+    return () => clearInterval(timer);
+  }, [onboardingStep, lastCheckInDateKey, addNotification]);
+
+  // step goal reached (once a day)
+  useEffect(() => {
+    if (onboardingStep !== 'COMPLETED') return;
+    if (metrics.steps.current > 0 && metrics.steps.current >= goals.dailyStepsGoal) {
+      addNotification({
+        key: `steps-goal-${getTodayDateKey()}`,
+        kind: 'goal',
+        title: 'Daily step goal reached',
+        body: `You walked ${metrics.steps.current.toLocaleString()} steps today. Nice work!`,
+        targetTab: 'home',
+      });
+    }
+  }, [metrics.steps.current, goals.dailyStepsGoal, onboardingStep, addNotification]);
+
+  // log out if the server says our token is not valid anymore
+  const logoutRef = useRef(null);
+  useEffect(() => {
+    authSession.onUnauthorized(() => logoutRef.current?.());
+    return () => authSession.onUnauthorized(null);
+  }, []);
+
+  // sign up, login, logout, delete account
   const createInitialUserProfile = (uid, cleanEmail) => ({
     uid,
     email: cleanEmail,
@@ -849,68 +1175,72 @@ export const WellnessProvider = ({ children }) => {
     companyOnboardingCompleted: false,
   });
 
+  const makeSession = (uid, email, authMode) => ({
+    uid,
+    email,
+    isAuthenticated: true,
+    authMode,
+    lastLoginAt: new Date().toISOString(),
+    expiresAt: new Date(Date.now() + 30 * 86400000).toISOString(),
+  });
+
+  // after login/sign up: save session, load data, go to the right screen
+  const startSession = useCallback(
+    async (session, profile) => {
+      await AsyncStorage.setItem(ACTIVE_SESSION_KEY, JSON.stringify(session));
+      setUserAuth(session);
+      setUsingOfflineCache(false);
+      await loadWorkspaceFor(session.uid);
+      const prof = isCloud ? await applyServerProfile(profile) : await saveProfileLocally(profile);
+      syncEmployeeStateFromProfile(prof, INITIAL_HEALTH_METRICS);
+      if (!isCloud && prof.companyId) {
+        setCompanyRoster(await companyService.getVerifiedCompanyLeaderboard(prof.companyId));
+      }
+      await healthService.loadCachedPermissions();
+      setLiveDiagnostics(healthService.getLiveDiagnostics());
+      setOnboardingStep(determineOnboardingStep(session, prof));
+      return prof;
+    },
+    [applyServerProfile, loadWorkspaceFor, saveProfileLocally, syncEmployeeStateFromProfile],
+  );
+
   const signUpWithEmail = useCallback(
     async (email, password) => {
       const cleanEmail = (email || '').trim().toLowerCase();
-      if (!cleanEmail.includes('@') || !cleanEmail.includes('.')) {
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
         throw new Error('Please enter a valid work email address (for example, name@company.com).');
       }
       if (!password || password.length < 8) {
         throw new Error('Please choose a password with at least 8 characters.');
       }
 
-      let uid = `usr_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-      let authMode = 'LOCAL_DEVICE_DEMO';
-
-      if (isSupabaseConfigured) {
-        const { data, error } = await supabase.auth.signUp({
-          email: cleanEmail,
-          password,
-        });
-        if (error) {
-          throw new Error(error.message || 'Unable to create cloud account.');
-        }
-        if (data?.user?.id) {
-          uid = data.user.id;
-          authMode = 'SUPABASE_CLOUD';
-        }
-      } else {
-        const rawAccounts = await AsyncStorage.getItem(AUTH_ACCOUNTS_KEY);
-        const accounts = rawAccounts ? JSON.parse(rawAccounts) : [];
-        const existing = accounts.find((a) => a.email === cleanEmail);
-        if (existing) {
-          throw new Error(
-            'A local profile with this email already exists on this device. Switch to Log In to continue.',
-          );
-        }
-        // Store only non-sensitive account metadata (never store password or passwordHash)
-        accounts.push({
-          uid,
-          email: cleanEmail,
-          authMode: 'LOCAL_DEVICE_DEMO',
-          createdAt: new Date().toISOString(),
-        });
-        await AsyncStorage.setItem(AUTH_ACCOUNTS_KEY, JSON.stringify(accounts));
+      if (isCloud) {
+        // the server hashes the password with bcrypt
+        const res = await api.signup(cleanEmail, password);
+        await authSession.save(res.token);
+        await startSession(makeSession(res.profile.uid, res.profile.email, 'SERVER'), res.profile);
+        return;
       }
 
-      const session = {
-        uid,
-        email: cleanEmail,
-        isAuthenticated: true,
-        authMode,
-        sessionToken: `sess_${Date.now()}_${uid}`,
-        lastLoginAt: new Date().toISOString(),
-        expiresAt: new Date(Date.now() + 30 * 86400000).toISOString(),
-      };
-      await AsyncStorage.setItem(ACTIVE_SESSION_KEY, JSON.stringify(session));
-      setUserAuth(session);
-
-      const initialProfile = createInitialUserProfile(uid, cleanEmail);
-      await persistUserProfile(initialProfile);
-      syncEmployeeStateFromProfile(initialProfile, INITIAL_HEALTH_METRICS);
-      setOnboardingStep('HEALTH_PERMISSIONS');
+      const rawAccounts = await AsyncStorage.getItem(AUTH_ACCOUNTS_KEY);
+      const accounts = rawAccounts ? JSON.parse(rawAccounts) : [];
+      if (accounts.some((a) => a.email === cleanEmail)) {
+        throw new Error(
+          'A local profile with this email already exists on this device. Switch to Log In to continue.',
+        );
+      }
+      const uid = `usr_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      // offline: only a salted hash, stored in SecureStore
+      const salt = randomSaltHex();
+      await setSecret(
+        passwordSecretKeyFor(uid),
+        JSON.stringify({ salt, digest: await hashLocalPassword(password, salt) }),
+      );
+      accounts.push({ uid, email: cleanEmail, authMode: 'LOCAL_DEVICE_DEMO', createdAt: new Date().toISOString() });
+      await AsyncStorage.setItem(AUTH_ACCOUNTS_KEY, JSON.stringify(accounts));
+      await startSession(makeSession(uid, cleanEmail, 'LOCAL_DEVICE_DEMO'), createInitialUserProfile(uid, cleanEmail));
     },
-    [persistUserProfile, syncEmployeeStateFromProfile],
+    [startSession],
   );
 
   const loginWithEmail = useCallback(
@@ -919,156 +1249,91 @@ export const WellnessProvider = ({ children }) => {
       if (!cleanEmail.includes('@')) {
         throw new Error('Please enter a valid work email address.');
       }
-      if (!password || password.length < 6) {
-        throw new Error('Please enter your password (at least 6 characters).');
+      if (!password) {
+        throw new Error('Please enter your password.');
       }
 
-      let uid = null;
-      let authMode = 'LOCAL_DEVICE_DEMO';
-
-      if (isSupabaseConfigured) {
-        const { data, error } = await supabase.auth.signInWithPassword({
-          email: cleanEmail,
-          password,
-        });
-        if (error) {
-          throw new Error(error.message || 'Sign-in failed. Check your email and password.');
-        }
-        uid = data?.user?.id || `usr_${Date.now()}`;
-        authMode = 'SUPABASE_CLOUD';
-      } else {
-        const rawAccounts = await AsyncStorage.getItem(AUTH_ACCOUNTS_KEY);
-        const accounts = rawAccounts ? JSON.parse(rawAccounts) : [];
-        const account = accounts.find((a) => a.email === cleanEmail);
-        if (!account) {
-          throw new Error(
-            'No local profile found for this email on this device. Switch to Sign Up to create one.',
-          );
-        }
-        uid = account.uid;
+      if (isCloud) {
+        const res = await api.login(cleanEmail, password);
+        await authSession.save(res.token);
+        await startSession(makeSession(res.profile.uid, res.profile.email, 'SERVER'), res.profile);
+        return;
       }
 
-      const session = {
-        uid,
-        email: cleanEmail,
-        isAuthenticated: true,
-        authMode,
-        sessionToken: `sess_${Date.now()}_${uid}`,
-        lastLoginAt: new Date().toISOString(),
-        expiresAt: new Date(Date.now() + 30 * 86400000).toISOString(),
-      };
-      await AsyncStorage.setItem(ACTIVE_SESSION_KEY, JSON.stringify(session));
-      setUserAuth(session);
-
-      const profilesRaw = await AsyncStorage.getItem(USER_PROFILES_KEY);
-      const profilesMap = profilesRaw ? JSON.parse(profilesRaw) : {};
-      let activeProfile = profilesMap[uid] || null;
-      if (!activeProfile) {
-        activeProfile = createInitialUserProfile(uid, cleanEmail);
-        await persistUserProfile(activeProfile);
-      } else {
-        setUserProfile(activeProfile);
-        profileRef.current = activeProfile;
-        syncEmployeeStateFromProfile(activeProfile, metrics);
-        if (activeProfile.companyId) {
-          const leaderboard = await companyService.getVerifiedCompanyLeaderboard(
-            activeProfile.companyId,
-          );
-          setCompanyRoster(leaderboard);
-        }
-      }
-
-      await healthService.loadCachedPermissions();
-      setLiveDiagnostics(healthService.getLiveDiagnostics());
-      setOnboardingStep(determineOnboardingStep(session, activeProfile));
-    },
-    [metrics, persistUserProfile, syncEmployeeStateFromProfile],
-  );
-
-  const verifyOtpSession = useCallback(
-    async (email, otpCode) => {
-      const cleanEmail = (email || '').trim().toLowerCase();
-      if (!otpCode || otpCode.length < 6) {
-        throw new Error('Please enter the 6-digit verification code.');
-      }
       const rawAccounts = await AsyncStorage.getItem(AUTH_ACCOUNTS_KEY);
       const accounts = rawAccounts ? JSON.parse(rawAccounts) : [];
-      let account = accounts.find((a) => a.email === cleanEmail);
-
+      const account = accounts.find((a) => a.email === cleanEmail);
       if (!account) {
-        account = {
-          uid: `usr_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-          email: cleanEmail,
-          authMode: 'LOCAL_DEVICE_DEMO',
-          createdAt: new Date().toISOString(),
-        };
-        accounts.push(account);
-        await AsyncStorage.setItem(AUTH_ACCOUNTS_KEY, JSON.stringify(accounts));
+        throw new Error('No local profile found for this email on this device. Switch to Sign Up to create one.');
       }
-
-      const session = {
-        uid: account.uid,
-        email: cleanEmail,
-        isAuthenticated: true,
-        authMode: 'LOCAL_DEVICE_DEMO',
-        sessionToken: `otp_tok_${Date.now()}_${account.uid}`,
-        lastLoginAt: new Date().toISOString(),
-        expiresAt: new Date(Date.now() + 30 * 86400000).toISOString(),
-      };
-      await AsyncStorage.setItem(ACTIVE_SESSION_KEY, JSON.stringify(session));
-      setUserAuth(session);
+      const stored = await getSecret(passwordSecretKeyFor(account.uid));
+      if (stored) {
+        const { salt, digest } = JSON.parse(stored);
+        if ((await hashLocalPassword(password, salt)) !== digest) {
+          throw new Error('Incorrect email or password.');
+        }
+      } else {
+        // old profiles had no password, so the first login sets one
+        if (password.length < 8) {
+          throw new Error('Please choose a password with at least 8 characters.');
+        }
+        const salt = randomSaltHex();
+        await setSecret(
+          passwordSecretKeyFor(account.uid),
+          JSON.stringify({ salt, digest: await hashLocalPassword(password, salt) }),
+        );
+      }
 
       const profilesRaw = await AsyncStorage.getItem(USER_PROFILES_KEY);
       const profilesMap = profilesRaw ? JSON.parse(profilesRaw) : {};
-      let profile = profilesMap[account.uid] || null;
-      if (!profile) {
-        profile = createInitialUserProfile(account.uid, cleanEmail);
-        await persistUserProfile(profile);
-      } else {
-        setUserProfile(profile);
-        profileRef.current = profile;
-      }
-
-      await healthService.loadCachedPermissions();
-      setLiveDiagnostics(healthService.getLiveDiagnostics());
-      setOnboardingStep(determineOnboardingStep(session, profile));
+      const profile = profilesMap[account.uid] || createInitialUserProfile(account.uid, cleanEmail);
+      await startSession(makeSession(account.uid, cleanEmail, 'LOCAL_DEVICE_DEMO'), profile);
     },
-    [persistUserProfile],
+    [startSession],
   );
 
+  const loggingOutRef = useRef(false);
   const logout = useCallback(async () => {
-    healthService.stopRealtimeHardwareStream();
-    if (isSupabaseConfigured) {
-      await supabase.auth.signOut().catch(() => {});
+    if (loggingOutRef.current) return;
+    loggingOutRef.current = true;
+    try {
+      healthService.stopRealtimeHardwareStream();
+      syncDailyReminder({ enabled: false }); // stop my reminders on this phone
+      if (isCloud && (await authSession.load())) {
+        await uploadTodayHealth({ force: true }); // upload latest numbers first
+      }
+      await authSession.clear();
+      await AsyncStorage.removeItem(ACTIVE_SESSION_KEY);
+      workspaceUidRef.current = null;
+      communityStore.setCurrentUser(null);
+      resetWorkspaceState();
+      setUserAuth(null);
+      setUserProfile(null);
+      profileRef.current = null;
+      setEmployee(DEFAULT_EMPLOYEE_PROFILE);
+      setMetrics(createZeroBaselineMetrics(DEFAULT_USER_GOALS));
+      setUsingOfflineCache(false);
+      setOnboardingStep('AUTH');
+    } finally {
+      loggingOutRef.current = false;
     }
-    await AsyncStorage.removeItem(ACTIVE_SESSION_KEY);
-    setUserAuth(null);
-    setUserProfile(null);
-    profileRef.current = null;
-    setEmployee(DEFAULT_EMPLOYEE_PROFILE);
-    setMetrics(createZeroBaselineMetrics(goals));
-    setOnboardingStep('AUTH');
-    setIsAuthModalOpen(false);
-  }, [goals]);
+  }, [resetWorkspaceState, uploadTodayHealth]);
+  logoutRef.current = logout;
 
-  /**
-   * Complete Account & Data Deletion (Play Store Account Deletion Requirement):
-   * Permanently deletes the user's account record, profile, daily health metrics,
-   * consent records, ID submissions, and user-authored community posts/messages.
-   */
+  // delete the account and all its data.
+  // server mode: the backend deletes everything. if that fails, nothing is deleted.
   const deleteAccount = useCallback(async () => {
     const targetUid = userAuth?.uid || userProfile?.uid || employee.id;
     const targetEmail = userAuth?.email || userProfile?.email || employee.email;
 
     healthService.stopRealtimeHardwareStream();
-
-    if (isSupabaseConfigured) {
-      await supabase.rpc('delete_my_account').catch(() => {});
-      await supabase.auth.signOut().catch(() => {});
+    syncDailyReminder({ enabled: false });
+    if (isCloud) {
+      await api.deleteMe();
+      await authSession.clear();
     }
 
     try {
-      // 1. Remove from local accounts list
       const rawAccounts = await AsyncStorage.getItem(AUTH_ACCOUNTS_KEY);
       if (rawAccounts) {
         const accounts = JSON.parse(rawAccounts);
@@ -1078,7 +1343,6 @@ export const WellnessProvider = ({ children }) => {
         await AsyncStorage.setItem(AUTH_ACCOUNTS_KEY, JSON.stringify(remaining));
       }
 
-      // 2. Remove from user profiles map
       const rawProfiles = await AsyncStorage.getItem(USER_PROFILES_KEY);
       if (rawProfiles) {
         const map = JSON.parse(rawProfiles);
@@ -1088,7 +1352,6 @@ export const WellnessProvider = ({ children }) => {
         }
       }
 
-      // 3. Remove from company roster & ID submissions
       const rawRoster = await AsyncStorage.getItem('@pulsecorp_company_roster_db_v2');
       if (rawRoster) {
         const roster = JSON.parse(rawRoster);
@@ -1110,59 +1373,35 @@ export const WellnessProvider = ({ children }) => {
         }
       }
 
-      // 4. Remove daily step keys & active session & workspace state
       const stepKey = getDailyStepStorageKey();
       await Promise.all([
         AsyncStorage.removeItem(ACTIVE_SESSION_KEY),
         AsyncStorage.removeItem(APP_STATE_STORAGE_KEY),
+        targetUid ? AsyncStorage.removeItem(workspaceKeyFor(targetUid)) : Promise.resolve(),
         AsyncStorage.removeItem('@pulsecorp_health_permissions_v2'),
         AsyncStorage.removeItem(stepKey),
         targetUid ? AsyncStorage.removeItem(`${stepKey}_${targetUid}`) : Promise.resolve(),
+        targetUid ? deleteSecret(passwordSecretKeyFor(targetUid)) : Promise.resolve(),
       ]);
-    } catch {
-      // ignore storage cleanup error
+    } catch (err) {
+      logWarn('deleteAccount.localCleanup', err);
     }
 
-    // 5. Purge user's community posts, replies, chat messages, and social feed items
-    supabaseEngine.purgeUserContent(targetUid);
-    setForumPosts((prev) =>
-      prev
-        .filter((p) => p.authorId !== targetUid)
-        .map((p) => ({
-          ...p,
-          replies: (p.replies || []).filter((r) => r.authorId !== targetUid),
-        })),
-    );
-    setChatMessages((prev) => prev.filter((m) => m.senderId !== targetUid));
-    setProposedActivities((prev) => prev.filter((a) => a.proposedById !== targetUid));
-    setDirectoryEmployees(SAMPLE_DIRECTORY_COWORKERS);
-    setActivityLogs([]);
-    setJoinedChallengeIds([]);
-    setHydration({
-      currentMl: 0,
-      goalMl: DEFAULT_USER_GOALS.hydrationGoalMl,
-      glassesCount: 0,
-      lastUpdatedAt: null,
-    });
-    setMindfulMinutes(0);
-    setUgcRulesAccepted(false);
-    setBlockedUsers([]);
-    setModerationReports([]);
-    setPrivacyAuditLogs([]);
+    communityStore.purgeUserContent(targetUid);
+    workspaceUidRef.current = null;
+    resetWorkspaceState();
     setUserAuth(null);
     setUserProfile(null);
     profileRef.current = null;
     setEmployee(DEFAULT_EMPLOYEE_PROFILE);
     setMetrics(createZeroBaselineMetrics(DEFAULT_USER_GOALS));
+    setUsingOfflineCache(false);
     setOnboardingStep('AUTH');
-    setIsAuthModalOpen(false);
     return { deleted: true, uid: targetUid };
-  }, [employee.email, employee.id, userAuth?.email, userAuth?.uid, userProfile?.email, userProfile?.uid]);
+  }, [employee.email, employee.id, resetWorkspaceState, userAuth?.email, userAuth?.uid, userProfile?.email, userProfile?.uid]);
 
-  // ==========================================================================
-  // 2. Biometric Calibration & Company Workspace Onboarding
-  // ==========================================================================
-  const saveBiometricOnboarding = useCallback(
+  // onboarding: body info and company
+  const saveBodyInfo = useCallback(
     async (input) => {
       if (!userAuth) throw new Error('Not authenticated.');
 
@@ -1210,6 +1449,12 @@ export const WellnessProvider = ({ children }) => {
   const selectCompanyForUser = useCallback(
     async (company) => {
       if (!userProfile) throw new Error('Complete your profile info first.');
+      if (isCloud) {
+        const res = await api.joinCompany(company.id);
+        const joined = await applyServerProfile(res.profile);
+        syncEmployeeStateFromProfile(joined, metrics);
+        return;
+      }
       const assigned = await companyService.assignUserToCompany(userProfile, company);
       const updated = {
         ...userProfile,
@@ -1223,12 +1468,19 @@ export const WellnessProvider = ({ children }) => {
       const leaderboard = await companyService.getVerifiedCompanyLeaderboard(company.id);
       setCompanyRoster(leaderboard);
     },
-    [metrics, persistUserProfile, syncEmployeeStateFromProfile, userProfile],
+    [applyServerProfile, metrics, persistUserProfile, syncEmployeeStateFromProfile, userProfile],
   );
 
   const registerAndSelectCompany = useCallback(
     async (name, corporateDomain, industry) => {
       if (!userProfile) throw new Error('Complete your profile info first.');
+      if (isCloud) {
+        const res = await api.createCompany(name, corporateDomain, industry);
+        const list = await api.listCompanies();
+        setCompanies(list.companies);
+        await selectCompanyForUser(res.company);
+        return;
+      }
       const created = await companyService.registerCompany(
         name,
         corporateDomain,
@@ -1246,6 +1498,27 @@ export const WellnessProvider = ({ children }) => {
     async (asset, optionalNote) => {
       if (!userProfile || !userProfile.companyId) {
         throw new Error('Select a company before uploading your ID card.');
+      }
+
+      if (isCloud) {
+        // server mode: upload the photo, HR will review it
+        if (!asset?.base64) throw new Error('Could not read the photo data. Please choose the image again.');
+        const res = await api.uploadIdCard({
+          fileName: asset.fileName,
+          mimeType: asset.mimeType,
+          width: asset.width,
+          height: asset.height,
+          note: optionalNote || '',
+          imageBase64: asset.base64,
+        });
+        const uploaded = await saveProfileLocally({ ...(await applyServerProfile(res.profile)), idCardUri: asset.uri });
+        syncEmployeeStateFromProfile(uploaded, metrics);
+        return {
+          status: uploaded.verificationStatus,
+          verifiedAt: null,
+          rejectionReason: null,
+          extractedText: optionalNote ? `Badge ID/Note: ${optionalNote}` : 'Photo uploaded for HR review.',
+        };
       }
 
       const submission = await companyService.submitIdCardUpload(
@@ -1296,7 +1569,7 @@ export const WellnessProvider = ({ children }) => {
 
       return verification;
     },
-    [metrics, persistUserProfile, syncEmployeeStateFromProfile, userProfile],
+    [applyServerProfile, metrics, persistUserProfile, saveProfileLocally, syncEmployeeStateFromProfile, userProfile],
   );
 
   const advanceFromCompanyVerification = useCallback(async () => {
@@ -1339,29 +1612,9 @@ export const WellnessProvider = ({ children }) => {
       ? [...proposedActivities].sort((a, b) => b.votesCount - a.votesCount)[0]
       : null;
 
-  const loginAsDemoEmployee = useCallback(() => {
-    setEmployee((prev) => ({ ...prev, userRole: 'EMPLOYEE' }));
-    setIsAuthModalOpen(false);
-  }, []);
-
-  const loginAsDemoHrAdmin = useCallback(() => {
-    setEmployee((prev) => ({ ...prev, userRole: 'HR_ADMIN' }));
-    setIsAuthModalOpen(false);
-  }, []);
-
-  const loginWithCredentials = useCallback((params) => {
-    setEmployee((prev) => ({
-      ...prev,
-      email: params.email.trim() || prev.email,
-      name: params.name?.trim() || prev.name,
-      userRole: params.role,
-      officeBranch: params.officeBranch || prev.officeBranch,
-    }));
-    setIsAuthModalOpen(false);
-  }, []);
-
   const refreshQuote = useCallback(
     (categoryOverride) => {
+      if (categoryOverride) setSelectedQuoteCategory(categoryOverride);
       const activeCat = categoryOverride ?? selectedQuoteCategory;
       const pool =
         activeCat === 'All'
@@ -1376,14 +1629,6 @@ export const WellnessProvider = ({ children }) => {
     [currentQuote.id, selectedQuoteCategory],
   );
 
-  const setQuoteCategory = useCallback(
-    (category) => {
-      setSelectedQuoteCategory(category);
-      refreshQuote(category);
-    },
-    [refreshQuote],
-  );
-
   const toggleFavoriteQuote = useCallback((quoteId) => {
     setFavoriteQuoteIds((prev) =>
       prev.includes(quoteId) ? prev.filter((id) => id !== quoteId) : [...prev, quoteId],
@@ -1394,41 +1639,39 @@ export const WellnessProvider = ({ children }) => {
     setIsGateUnlocked(true);
   }, []);
 
-  const openOnboardingFlow = useCallback(() => {
-    setIsGateUnlocked(false);
-  }, []);
-
-  const syncWearable = useCallback(async () => {
-    await runNativeStoreSync();
-  }, [runNativeStoreSync]);
-
   const addWaterIntake = useCallback(
     (amountMl) => {
+      const today = getTodayDateKey();
       setHydration((prev) => {
-        const nextMl = Math.min(Math.max(prev.currentMl + amountMl, 0), 6000);
+        const base = prev.dateKey === today ? prev.currentMl : 0; // new day = start from 0
+        const nextMl = Math.min(Math.max(base + amountMl, 0), 6000);
         const updated = {
           currentMl: nextMl,
           goalMl: goals.hydrationGoalMl,
           glassesCount: Math.round(nextMl / 250),
           lastUpdatedAt: new Date().toISOString(),
+          dateKey: today,
         };
-        persistWorkspace({ hydration: updated });
+        hydrationRef.current = updated;
+        const nextHistory = withDayValue(hydrationHistoryRef.current, today, nextMl);
+        hydrationHistoryRef.current = nextHistory;
+        setHydrationHistory(nextHistory);
+        persistWorkspace({ hydration: updated, hydrationHistory: nextHistory });
+        if (base < goals.hydrationGoalMl && nextMl >= goals.hydrationGoalMl) {
+          addNotification({
+            key: `water-goal-${today}`,
+            kind: 'goal',
+            title: 'Water goal reached',
+            body: `You logged ${nextMl} ml of water today.`,
+            targetTab: 'home',
+          });
+        }
         return updated;
       });
+      uploadTodayHealth();
     },
-    [goals.hydrationGoalMl, persistWorkspace],
+    [addNotification, goals.hydrationGoalMl, persistWorkspace, uploadTodayHealth],
   );
-
-  const resetWaterIntake = useCallback(() => {
-    const reset = {
-      currentMl: 0,
-      goalMl: goals.hydrationGoalMl,
-      glassesCount: 0,
-      lastUpdatedAt: new Date().toISOString(),
-    };
-    setHydration(reset);
-    persistWorkspace({ hydration: reset });
-  }, [goals.hydrationGoalMl, persistWorkspace]);
 
   const logWorkoutActivity = useCallback(
     (type, durationMinutes) => {
@@ -1466,6 +1709,12 @@ export const WellnessProvider = ({ children }) => {
         return next;
       });
 
+      // save these steps in today's record so the next sensor sync doesn't drop them
+      healthService
+        .addManualSteps(userProfile?.uid, estimatedSteps)
+        .then(() => runNativeStoreSync())
+        .catch((err) => logWarn('workout.save', err));
+
       setMetrics((prev) => {
         const nextSteps = prev.steps.current + estimatedSteps;
         const nextDist = calculateDistanceKm(nextSteps, stride);
@@ -1501,7 +1750,9 @@ export const WellnessProvider = ({ children }) => {
       goals.dailyCaloriesGoal,
       goals.dailyStepsGoal,
       persistWorkspace,
+      runNativeStoreSync,
       userProfile?.strideLengthMeters,
+      userProfile?.uid,
       userProfile?.weightKg,
     ],
   );
@@ -1519,44 +1770,48 @@ export const WellnessProvider = ({ children }) => {
     [persistWorkspace],
   );
 
+  // Settings > Edit profile. returns { ok, error }
   const updateProfileAndGoals = useCallback(
-    (profileUpdate, goalsUpdate) => {
-      const nextEmployee = { ...employee, ...profileUpdate };
+    async (profileUpdate, goalsUpdate) => {
       const nextGoals = { ...goals, ...goalsUpdate };
-      setEmployee(nextEmployee);
-      setGoals(nextGoals);
-      if (userProfile) {
-        const nextUserProfile = {
-          ...userProfile,
-          fullName: profileUpdate.name ?? userProfile.fullName,
-          email: profileUpdate.email ?? userProfile.email,
-          companyName: profileUpdate.companyName ?? userProfile.companyName,
-          jobTitle: profileUpdate.role ?? userProfile.jobTitle,
-          department: profileUpdate.department ?? userProfile.department,
-        };
-        persistUserProfile(nextUserProfile);
+      if (nextGoals.dailyStepsGoal !== undefined) {
+        nextGoals.dailyStepsGoal = Math.max(1000, Math.min(50000, Number(nextGoals.dailyStepsGoal) || 10000));
       }
-      persistWorkspace({ goals: nextGoals });
+      try {
+        if (userProfile) {
+          const nextUserProfile = {
+            ...userProfile,
+            fullName: profileUpdate.name ?? userProfile.fullName,
+            // in server mode the company comes from the workspace you joined
+            companyName: isCloud ? userProfile.companyName : profileUpdate.companyName ?? userProfile.companyName,
+            jobTitle: profileUpdate.role ?? userProfile.jobTitle,
+            department: profileUpdate.department ?? userProfile.department,
+          };
+          if (isCloud) {
+            const res = await api.updateMe({
+              ...toServerProfilePatch(nextUserProfile),
+              email: profileUpdate.email ?? userProfile.email,
+              goals: { dailyStepsGoal: nextGoals.dailyStepsGoal },
+            });
+            const saved = await applyServerProfile(res.profile);
+            syncEmployeeStateFromProfile(saved, metrics);
+          } else {
+            const saved = await persistUserProfile({
+              ...nextUserProfile,
+              email: profileUpdate.email ?? userProfile.email,
+            });
+            syncEmployeeStateFromProfile(saved, metrics);
+          }
+        }
+        setGoals(nextGoals);
+        persistWorkspace({ goals: nextGoals });
+        return { ok: true };
+      } catch (err) {
+        logWarn('profile.update', err);
+        return { ok: false, error: err?.message || 'Could not save your profile.' };
+      }
     },
-    [employee, goals, persistUserProfile, persistWorkspace, userProfile],
-  );
-
-  const selectWearableProvider = useCallback(
-    async (provider, modelName) => {
-      setWearable((prev) => ({
-        ...prev,
-        provider,
-        modelName,
-        brand:
-          provider === 'apple_health'
-            ? 'Apple HealthKit'
-            : provider === 'health_connect'
-            ? 'Google Health Connect'
-            : 'Hardware Pedometer',
-      }));
-      await runNativeStoreSync();
-    },
-    [runNativeStoreSync],
+    [applyServerProfile, goals, metrics, persistUserProfile, persistWorkspace, syncEmployeeStateFromProfile, userProfile],
   );
 
   const completeMindfulSession = useCallback(
@@ -1577,12 +1832,14 @@ export const WellnessProvider = ({ children }) => {
             mindfulMinutes: nextMins,
             mindfulSessionHistory: nextHist,
           });
+          mindfulHistoryRef.current = nextHist;
           return nextHist;
         });
         return nextMins;
       });
+      uploadTodayHealth();
     },
-    [persistWorkspace],
+    [persistWorkspace, uploadTodayHealth],
   );
 
   const clearMindfulSessionHistory = useCallback(() => {
@@ -1672,33 +1929,77 @@ export const WellnessProvider = ({ children }) => {
   const disconnectHealthSource = useCallback(async () => {
     healthService.stopRealtimeHardwareStream();
     setHealthSyncPaused(true);
-    setWearable((prev) => ({
-      ...prev,
-      isConnected: false,
-      syncStatus: 'disconnected',
-    }));
-    await AsyncStorage.removeItem('@pulsecorp_health_permissions_v2').catch(() => {});
+    await AsyncStorage.removeItem('@pulsecorp_health_permissions_v2').catch((err) =>
+      logWarn('health.disconnect', err),
+    );
     await healthService.loadCachedPermissions();
     setLiveDiagnostics(healthService.getLiveDiagnostics());
     persistWorkspace({ healthSyncPaused: true });
   }, [persistWorkspace]);
 
-  const checkInDailyStreak = useCallback(() => {
-    setEmployee((prev) => ({
-      ...prev,
-      currentStreakDays: prev.currentStreakDays + 1,
-      longestStreakDays: Math.max(prev.longestStreakDays, prev.currentStreakDays + 1),
-    }));
-  }, []);
+  // one check-in per day (missing a day doesn't reset the count).
+  // returns { ok, alreadyCheckedIn }
+  const checkInDailyStreak = useCallback(async () => {
+    const today = getTodayDateKey();
+    if (lastCheckInDateKey === today) return { ok: true, alreadyCheckedIn: true };
+    if (isCloud) {
+      try {
+        const res = await api.checkIn(today);
+        const saved = await applyServerProfile(res.profile);
+        syncEmployeeStateFromProfile(saved, metricsRef.current);
+        return { ok: true, alreadyCheckedIn: Boolean(res.alreadyCheckedIn) };
+      } catch (err) {
+        logWarn('checkIn', err);
+        return { ok: false, error: err?.message || 'Could not save your check-in.' };
+      }
+    }
+    const current = (employee.currentStreakDays || 0) + 1;
+    const longest = Math.max(employee.longestStreakDays || 0, current);
+    setEmployee((prev) => ({ ...prev, currentStreakDays: current, longestStreakDays: longest }));
+    setLastCheckInDateKey(today);
+    persistWorkspace({ streak: { current, longest, lastCheckInDateKey: today } });
+    return { ok: true, alreadyCheckedIn: false };
+  }, [
+    applyServerProfile,
+    employee.currentStreakDays,
+    employee.longestStreakDays,
+    lastCheckInDateKey,
+    persistWorkspace,
+    syncEmployeeStateFromProfile,
+  ]);
 
   const markAllNotificationsRead = useCallback(() => {
-    setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
-  }, []);
+    setNotifications((prev) => {
+      const next = prev.map((n) => ({ ...n, read: true }));
+      persistWorkspace({ notifications: next });
+      return next;
+    });
+  }, [persistWorkspace]);
+
+  // for forum, chat and activities in server mode:
+  // update the screen first, then send to the server. if it fails, show the error and reload
+  const syncCommunityChange = useCallback(
+    (serverCall, onServerResult) => {
+      if (!isCloud) return;
+      serverCall()
+        .then((res) => {
+          if (onServerResult) onServerResult(res);
+        })
+        .catch((err) => {
+          logWarn('community.save', err);
+          setCommunitySyncError({ message: err?.message || 'Could not save your change.', at: Date.now() });
+          refreshCompanyDataFromServer();
+        });
+    },
+    [refreshCompanyDataFromServer],
+  );
+
+  const replaceById = (list, oldId, item) => list.map((x) => (x.id === oldId ? item : x));
 
   const proposeWellnessActivity = useCallback(
     (input) => {
       const newActivity = {
-        id: `act-poll-${Date.now()}`,
+        id: `tmp-act-${Date.now()}`,
         title: input.title.trim(),
         description: input.description.trim() || 'Proposed team wellness session.',
         suggestedTime: input.suggestedTime.trim() || 'Fri · 4:00 PM',
@@ -1710,22 +2011,19 @@ export const WellnessProvider = ({ children }) => {
         votesCount: 1,
         voterUserIds: [employee.id],
         joinedUserIds: [employee.id],
-        hrApproved: employee.userRole === 'HR_ADMIN',
-        createdAt: 'Just now',
+        createdAt: new Date().toISOString(),
       };
       setProposedActivities((prev) => {
         const next = [newActivity, ...prev];
         persistWorkspace({ proposedActivities: next });
         return next;
       });
+      syncCommunityChange(
+        () => api.proposeActivity(newActivity),
+        (res) => setProposedActivities((prev) => replaceById(prev, newActivity.id, res.activity)),
+      );
     },
-    [
-      employee.id,
-      employee.name,
-      employee.officeBranch,
-      employee.userRole,
-      persistWorkspace,
-    ],
+    [employee.id, employee.name, employee.officeBranch, persistWorkspace, syncCommunityChange],
   );
 
   const toggleVoteWellnessActivity = useCallback(
@@ -1734,22 +2032,25 @@ export const WellnessProvider = ({ children }) => {
         const next = prev.map((act) => {
           if (act.id !== activityId) return act;
           const alreadyVoted = act.voterUserIds.includes(employee.id);
-          const nextVoters = alreadyVoted
-            ? act.voterUserIds.filter((uid) => uid !== employee.id)
-            : [...act.voterUserIds, employee.id];
-          const delta = alreadyVoted ? -1 : 1;
-          redisCluster.hincrby('wellness:activity:votes', activityId, delta);
           return {
             ...act,
-            votesCount: Math.max(0, act.votesCount + delta),
-            voterUserIds: nextVoters,
+            votesCount: Math.max(0, act.votesCount + (alreadyVoted ? -1 : 1)),
+            voterUserIds: alreadyVoted
+              ? act.voterUserIds.filter((uid) => uid !== employee.id)
+              : [...act.voterUserIds, employee.id],
           };
         });
         persistWorkspace({ proposedActivities: next });
         return next;
       });
+      if (!activityId.startsWith('tmp-')) {
+        syncCommunityChange(
+          () => api.voteActivity(activityId),
+          (res) => setProposedActivities((prev) => replaceById(prev, activityId, res.activity)),
+        );
+      }
     },
-    [employee.id, persistWorkspace],
+    [employee.id, persistWorkspace, syncCommunityChange],
   );
 
   const toggleJoinWellnessActivity = useCallback(
@@ -1766,59 +2067,79 @@ export const WellnessProvider = ({ children }) => {
         persistWorkspace({ proposedActivities: next });
         return next;
       });
-    },
-    [employee.id, persistWorkspace],
-  );
-
-  const approveActivityByHr = useCallback(
-    (activityId) => {
-      setProposedActivities((prev) => {
-        const next = prev.map((act) =>
-          act.id === activityId ? { ...act, hrApproved: !act.hrApproved } : act,
+      if (!activityId.startsWith('tmp-')) {
+        syncCommunityChange(
+          () => api.joinActivity(activityId),
+          (res) => setProposedActivities((prev) => replaceById(prev, activityId, res.activity)),
         );
-        persistWorkspace({ proposedActivities: next });
-        return next;
-      });
+      }
     },
-    [persistWorkspace],
+    [employee.id, persistWorkspace, syncCommunityChange],
   );
 
+  // HR only. returns { ok, error }
   const setCompetitionScope = useCallback((scope) => {
     setWalkingCompetition((prev) => ({ ...prev, officeScope: scope }));
   }, []);
 
-  const simulateCompetitionEnd = useCallback(() => {
+  // server mode: only a verified HR admin can end/restart the challenge (server checks too).
+  // offline mode: you are the only user, so you can try these buttons
+  const canManageCompetition = !isCloud || employee.userRole === 'HR_ADMIN';
+
+  const simulateCompetitionEnd = useCallback(async () => {
+    if (isCloud) {
+      if (!canManageCompetition) return { ok: false, error: 'Only HR can end the company challenge.' };
+      try {
+        const res = await api.endCompetition(getTodayDateKey());
+        setWalkingCompetition((prev) => ({ ...res.competition, officeScope: prev.officeScope }));
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: err?.message || 'Could not end the challenge.' };
+      }
+    }
     const sorted = [...companyRoster].sort((a, b) => b.todaySteps - a.todaySteps);
     const topWinner = sorted[0];
-
-    setWalkingCompetition((prev) => ({
-      ...prev,
-      remainingSeconds: 0,
-      isEnded: true,
-      winnerEmployeeId: topWinner?.uid || employee.id,
-      winnerEmployeeName: topWinner?.fullName || employee.name,
-      winnerSteps: topWinner?.todaySteps || metrics.steps.current,
-    }));
-  }, [companyRoster, employee.id, employee.name, metrics.steps.current]);
+    setWalkingCompetition((prev) => {
+      const next = {
+        ...prev,
+        endTimeIso: new Date().toISOString(),
+        isEnded: true,
+        winnerEmployeeId: topWinner?.uid || employee.id,
+        winnerEmployeeName: topWinner?.fullName || employee.name,
+        winnerSteps: topWinner?.todaySteps ?? metrics.steps.current,
+      };
+      persistWorkspace({ walkingCompetition: next });
+      return next;
+    });
+    return { ok: true };
+  }, [canManageCompetition, companyRoster, employee.id, employee.name, metrics.steps.current, persistWorkspace]);
 
   const resetCompetitionTimer = useCallback(
-    (title, durationHours, prizeBadge) => {
-      const seconds = Math.max(1, durationHours) * 3600;
-      setWalkingCompetition((prev) => ({
-        ...prev,
-        id: `comp-${Date.now()}`,
-        title: title.trim() || 'Team Walking Sprint',
-        prizeBadge: prizeBadge.trim() || 'Team Pacesetter Badge',
-        startTimeIso: new Date().toISOString(),
-        endTimeIso: new Date(Date.now() + seconds * 1000).toISOString(),
-        remainingSeconds: seconds,
-        isEnded: false,
-        winnerEmployeeId: null,
-        winnerEmployeeName: null,
-        winnerSteps: null,
-      }));
+    async (title, durationHours, prizeBadge) => {
+      const hours = Math.max(1, Number(durationHours) || 48);
+      if (isCloud) {
+        if (!canManageCompetition) return { ok: false, error: 'Only HR can restart the company challenge.' };
+        try {
+          const res = await api.startCompetition(title.trim(), hours, prizeBadge.trim());
+          setWalkingCompetition((prev) => ({ ...res.competition, officeScope: prev.officeScope }));
+          return { ok: true };
+        } catch (err) {
+          return { ok: false, error: err?.message || 'Could not restart the challenge.' };
+        }
+      }
+      setWalkingCompetition((prev) => {
+        const next = makeLocalCompetition({
+          officeScope: prev.officeScope,
+          title: title.trim() || 'Team Walking Sprint',
+          prizeBadge: prizeBadge.trim() || 'Team Pacesetter Badge',
+          endTimeIso: new Date(Date.now() + hours * 3600 * 1000).toISOString(),
+        });
+        persistWorkspace({ walkingCompetition: next });
+        return next;
+      });
+      return { ok: true };
     },
-    [],
+    [canManageCompetition, persistWorkspace],
   );
 
   const updateHrPrivacyConsent = useCallback(
@@ -1827,72 +2148,106 @@ export const WellnessProvider = ({ children }) => {
         ...employee.granularConsent,
         ...(granularUpdate || {}),
       };
-      const nextEmployee = {
-        ...employee,
-        hrHealthConsent,
-        granularConsent: nextGranular,
-      };
-      setEmployee(nextEmployee);
+      setEmployee((prev) => ({ ...prev, hrHealthConsent, granularConsent: nextGranular }));
+
+      if (isCloud) {
+        // the server saves the choice and writes an audit log entry
+        try {
+          const res = await api.updateConsent(hrHealthConsent, nextGranular);
+          const saved = await applyServerProfile(res.profile);
+          syncEmployeeStateFromProfile(saved, metricsRef.current);
+          if (res.auditEntry) {
+            setPrivacyAuditLogs((prev) => [
+              { ...res.auditEntry, timestamp: formatClockTime(res.auditEntry.createdAt) },
+              ...prev,
+            ]);
+          }
+          setDirectoryEmployees((prev) =>
+            prev.map((d) => (d.id === employee.id ? { ...d, hrHealthConsent: saved.hrHealthConsent, granularConsent: saved.granularConsent } : d)),
+          );
+          return { ok: true };
+        } catch (err) {
+          logWarn('consent.save', err);
+          // put the switches back to what the server has
+          setEmployee((prev) => ({
+            ...prev,
+            hrHealthConsent: Boolean(userProfile?.hrHealthConsent),
+            granularConsent: userProfile?.granularConsent || prev.granularConsent,
+          }));
+          return { ok: false, error: err?.message || 'Could not save your privacy choice.' };
+        }
+      }
 
       if (userProfile) {
-        const updatedProfile = {
-          ...userProfile,
-          hrHealthConsent,
-          granularConsent: nextGranular,
-        };
-        await persistUserProfile(updatedProfile);
+        await persistUserProfile({ ...userProfile, hrHealthConsent, granularConsent: nextGranular });
       }
-
       setDirectoryEmployees((prev) =>
-        prev.map((d) =>
-          d.id === employee.id
-            ? {
-                ...d,
-                hrHealthConsent,
-                granularConsent: nextGranular,
-              }
-            : d,
-        ),
+        prev.map((d) => (d.id === employee.id ? { ...d, hrHealthConsent, granularConsent: nextGranular } : d)),
       );
-
-      const response = await apiClient.updatePrivacyConsent({
-        userId: employee.id,
-        userName: employee.name,
-        hrHealthConsent,
-        granularConsent: nextGranular,
+      const enabled = [
+        nextGranular.shareSteps && 'Steps',
+        nextGranular.shareHeartRateAndStress && 'Heart Rate & Stress',
+        nextGranular.shareSleepAndRecovery && 'Sleep & Readiness',
+      ].filter(Boolean);
+      const entry = {
+        id: `audit-${Date.now()}`,
+        action: hrHealthConsent ? 'GRANTED_HR_CONSENT' : 'REVOKED_HR_CONSENT',
+        details: hrHealthConsent
+          ? `Opted in to share with HR (${enabled.join(', ') || 'No sub-metrics selected'})`
+          : 'Opted out of HR health sharing (default private state)',
+        timestamp: formatClockTime(),
+      };
+      setPrivacyAuditLogs((prev) => {
+        const next = [entry, ...prev].slice(0, 20);
+        persistWorkspace({ privacyAuditLogs: next });
+        return next;
       });
-      if (response.data) {
-        setPrivacyAuditLogs((prev) => [response.data, ...prev]);
-      }
+      return { ok: true };
     },
-    [employee, persistUserProfile, userProfile],
+    [applyServerProfile, employee.granularConsent, employee.id, persistUserProfile, persistWorkspace, syncEmployeeStateFromProfile, userProfile],
   );
 
+  // HR opens one employee's shared health summary.
+  // server mode: the backend checks role, same company and the employee's consent.
+  // offline mode: you are never HR, so this is always blocked.
   const inspectEmployeeHealthForHr = useCallback(
     async (targetEmployeeId) => {
       const target = directoryEmployees.find((d) => d.id === targetEmployeeId);
       if (!target) {
-        return {
-          allowed: false,
-          status: 404,
-          errorMessage: 'Employee record not found.',
-        };
+        return { allowed: false, status: 404, errorMessage: 'Employee record not found.' };
       }
-      const res = await apiClient.inspectEmployeeHealthForHr({
+      if (isCloud) {
+        try {
+          const res = await api.hrGetEmployeeHealth(targetEmployeeId, getTodayDateKey());
+          return { allowed: true, status: 200, employee: res.employee };
+        } catch (err) {
+          return { allowed: false, status: err?.status || 0, errorMessage: err?.message };
+        }
+      }
+      const check = checkHrAccessOffline({
         requesterRole: employee.userRole,
-        targetEmployee: target,
+        targetEmployeeName: target.name,
+        targetHrConsent: target.hrHealthConsent,
       });
-      return {
-        allowed: res.ok,
-        status: res.status,
-        employee: res.data,
-        errorMessage: res.error,
-      };
+      return check.allowed
+        ? { allowed: true, status: 200, employee: target }
+        : { allowed: false, status: check.status, errorMessage: check.message };
     },
     [directoryEmployees, employee.userRole],
   );
 
   const getCompanyAggregateInsights = useCallback(() => {
+    if (isCloud) {
+      return (
+        aggregateInsights || {
+          totalMembers: directoryEmployees.length,
+          optedInCount: directoryEmployees.filter((e) => e.hrHealthConsent).length,
+          minGroupSizeRequired: MIN_AGGREGATE_GROUP_SIZE,
+          meetsMinimumGroupSize: false,
+          avgSteps: null,
+        }
+      );
+    }
     const optedInMembers = directoryEmployees.filter((e) => e.hrHealthConsent);
     const totalMembers = directoryEmployees.length;
     const meetsMinimumGroupSize = optedInMembers.length >= MIN_AGGREGATE_GROUP_SIZE;
@@ -1909,31 +2264,22 @@ export const WellnessProvider = ({ children }) => {
       meetsMinimumGroupSize,
       avgSteps,
     };
-  }, [directoryEmployees]);
+  }, [aggregateInsights, directoryEmployees]);
 
-  // ==========================================================================
-  // 3. Community Moderation: UGC Rules Acceptance, Blocking, Reporting & Rate-Limiting
-  // ==========================================================================
+  // community: rules, block, report
   const acceptUgcRules = useCallback(() => {
     setUgcRulesAccepted(true);
-    supabaseEngine.acceptUgcRules();
+    communityStore.acceptUgcRules();
     persistWorkspace({ ugcRulesAccepted: true });
   }, [persistWorkspace]);
 
   const blockCommunityUser = useCallback(
     (targetUserId, targetUserName = 'User') => {
-      if (!targetUserId || targetUserId === employee.id) return false;
-      supabaseEngine.blockUser(targetUserId);
+      if (!targetUserId || targetUserId === employee.id || String(targetUserId).startsWith('anonymous-')) return false;
+      communityStore.blockUser(targetUserId);
       setBlockedUsers((prev) => {
         if (prev.some((u) => u.id === targetUserId)) return prev;
-        const next = [
-          ...prev,
-          {
-            id: targetUserId,
-            name: targetUserName,
-            blockedAt: new Date().toISOString(),
-          },
-        ];
+        const next = [...prev, { id: targetUserId, name: targetUserName, blockedAt: new Date().toISOString() }];
         persistWorkspace({ blockedUsers: next });
         return next;
       });
@@ -1944,34 +2290,28 @@ export const WellnessProvider = ({ children }) => {
 
   const unblockCommunityUser = useCallback(
     (targetUserId) => {
-      supabaseEngine.unblockUser(targetUserId);
+      communityStore.unblockUser(targetUserId);
       setBlockedUsers((prev) => {
         const next = prev.filter((u) => u.id !== targetUserId);
         persistWorkspace({ blockedUsers: next });
         return next;
       });
+      if (isCloud) setTimeout(() => refreshCompanyDataFromServer(), 500);
       return true;
     },
-    [persistWorkspace],
+    [persistWorkspace, refreshCompanyDataFromServer],
   );
 
   const reportCommunityContent = useCallback(
     ({ targetId, targetType = 'POST', authorId, authorName, reason, details = '' }) => {
-      const res = supabaseEngine.reportContent({
-        targetId,
-        targetType,
-        authorId,
-        authorName,
-        reason,
-        details,
-      });
+      const res = communityStore.reportContent({ targetId, targetType, authorId, authorName, reason, details });
       if (!res.ok) return res;
       setModerationReports((prev) => {
         const next = [res.report, ...prev];
         persistWorkspace({ moderationReports: next });
         return next;
       });
-      // Also hide reported forum post or chat message from local state
+      // hide the reported post/message right away
       if (targetType === 'FORUM_POST') {
         setForumPosts((prev) => {
           const next = prev.filter((p) => p.id !== targetId);
@@ -1993,14 +2333,11 @@ export const WellnessProvider = ({ children }) => {
   const sendChatMessage = useCallback(
     (roomId, text) => {
       if (!ugcRulesAccepted) {
-        return {
-          ok: false,
-          requiresUgcAcceptance: true,
-          error: 'Please accept the Community Guidelines before sending messages.',
-        };
+        return { ok: false, requiresUgcAcceptance: true, error: 'Please accept the Community Guidelines before sending messages.' };
       }
       const trimmed = (text || '').trim();
       if (!trimmed) return { ok: false, error: 'Message cannot be empty.' };
+      if (trimmed.length > 2000) return { ok: false, error: 'Messages can be at most 2000 characters.' };
       const now = Date.now();
       if (now - lastUgcActionMsRef.current < 1200) {
         return { ok: false, error: 'Please wait a moment before sending another message.' };
@@ -2014,41 +2351,41 @@ export const WellnessProvider = ({ children }) => {
           .join('')
           .slice(0, 2)
           .toUpperCase() || 'US';
-
       const newMsg = {
-        id: `msg-${Date.now()}`,
+        id: `tmp-msg-${now}`,
         roomId,
         senderId: employee.id,
         senderName: employee.name || 'Employee',
         senderInitials: initials,
         senderOffice: employee.officeBranch || 'Corporate Workspace',
         text: trimmed,
-        timestamp: new Date().toLocaleTimeString([], {
-          hour: '2-digit',
-          minute: '2-digit',
-        }),
+        createdAt: new Date(now).toISOString(),
+        timestamp: formatClockTime(now),
         readByCount: 1,
       };
-
       setChatMessages((prev) => {
         const next = [...prev, newMsg];
         persistWorkspace({ chatMessages: next });
         return next;
       });
+      syncCommunityChange(
+        () => api.sendChatMessage(roomId, trimmed),
+        (res) =>
+          setChatMessages((prev) =>
+            replaceById(prev, newMsg.id, { ...res.message, timestamp: formatClockTime(res.message.createdAt) }),
+          ),
+      );
       return { ok: true, message: newMsg };
     },
-    [employee.id, employee.name, employee.officeBranch, persistWorkspace, ugcRulesAccepted],
+    [employee.id, employee.name, employee.officeBranch, persistWorkspace, syncCommunityChange, ugcRulesAccepted],
   );
 
   const createForumPost = useCallback(
     (input) => {
       if (!ugcRulesAccepted) {
-        return {
-          ok: false,
-          requiresUgcAcceptance: true,
-          error: 'Please accept the Community Guidelines before publishing a post.',
-        };
+        return { ok: false, requiresUgcAcceptance: true, error: 'Please accept the Community Guidelines before publishing a post.' };
       }
+      if (!(input.title || '').trim()) return { ok: false, error: 'Please add a title.' };
       const now = Date.now();
       if (now - lastUgcActionMsRef.current < 2000) {
         return { ok: false, error: 'Please wait a moment before creating another post.' };
@@ -2056,31 +2393,41 @@ export const WellnessProvider = ({ children }) => {
       lastUgcActionMsRef.current = now;
 
       const newPost = {
-        id: `post-${Date.now()}`,
+        id: `tmp-post-${now}`,
         kind: input.kind,
         category: input.category,
         title: input.title.trim(),
-        body: input.body.trim(),
+        body: (input.body || '').trim(),
         authorId: employee.id,
-        authorName: input.isAnonymous
-          ? 'Anonymous Colleague'
-          : employee.name || 'Employee',
+        authorName: input.isAnonymous ? 'Anonymous Colleague' : employee.name || 'Employee',
         authorOffice: employee.officeBranch || 'Corporate Workspace',
-        isAnonymous: input.isAnonymous,
+        isAnonymous: Boolean(input.isAnonymous),
+        isMine: true,
         upvotes: 1,
         upvotedByIds: [employee.id],
         acceptedReplyId: null,
         replies: [],
-        createdAt: 'Just now',
+        createdAt: new Date(now).toISOString(),
       };
       setForumPosts((prev) => {
         const next = [newPost, ...prev];
         persistWorkspace({ forumPosts: next });
         return next;
       });
+      syncCommunityChange(
+        () =>
+          api.createForumPost({
+            kind: newPost.kind,
+            category: newPost.category,
+            title: newPost.title,
+            body: newPost.body,
+            isAnonymous: newPost.isAnonymous,
+          }),
+        (res) => setForumPosts((prev) => replaceById(prev, newPost.id, res.post)),
+      );
       return { ok: true, post: newPost };
     },
-    [employee.id, employee.name, employee.officeBranch, persistWorkspace, ugcRulesAccepted],
+    [employee.id, employee.name, employee.officeBranch, persistWorkspace, syncCommunityChange, ugcRulesAccepted],
   );
 
   const upvoteForumPost = useCallback(
@@ -2100,21 +2447,24 @@ export const WellnessProvider = ({ children }) => {
         persistWorkspace({ forumPosts: next });
         return next;
       });
+      if (!postId.startsWith('tmp-')) {
+        syncCommunityChange(
+          () => api.upvoteForumPost(postId),
+          (res) => setForumPosts((prev) => replaceById(prev, postId, res.post)),
+        );
+      }
     },
-    [employee.id, persistWorkspace],
+    [employee.id, persistWorkspace, syncCommunityChange],
   );
 
   const addForumReply = useCallback(
     (postId, content) => {
       if (!ugcRulesAccepted) {
-        return {
-          ok: false,
-          requiresUgcAcceptance: true,
-          error: 'Please accept the Community Guidelines before posting a reply.',
-        };
+        return { ok: false, requiresUgcAcceptance: true, error: 'Please accept the Community Guidelines before posting a reply.' };
       }
       const trimmed = (content || '').trim();
       if (!trimmed) return { ok: false, error: 'Reply cannot be empty.' };
+      if (trimmed.length > 2000) return { ok: false, error: 'Replies can be at most 2000 characters.' };
       setForumPosts((prev) => {
         const next = prev.map((post) => {
           if (post.id !== postId) return post;
@@ -2123,7 +2473,7 @@ export const WellnessProvider = ({ children }) => {
             replies: [
               ...post.replies,
               {
-                id: `reply-${Date.now()}`,
+                id: `tmp-reply-${Date.now()}`,
                 postId,
                 authorId: employee.id,
                 authorName: employee.name || 'Employee',
@@ -2132,7 +2482,7 @@ export const WellnessProvider = ({ children }) => {
                 upvotes: 1,
                 upvotedByIds: [employee.id],
                 isAcceptedSolution: false,
-                createdAt: 'Just now',
+                createdAt: new Date().toISOString(),
               },
             ],
           };
@@ -2140,15 +2490,21 @@ export const WellnessProvider = ({ children }) => {
         persistWorkspace({ forumPosts: next });
         return next;
       });
+      if (!postId.startsWith('tmp-')) {
+        syncCommunityChange(
+          () => api.replyToForumPost(postId, trimmed),
+          (res) => setForumPosts((prev) => replaceById(prev, postId, res.post)),
+        );
+      }
       return { ok: true };
     },
-    [employee.id, employee.name, employee.officeBranch, persistWorkspace, ugcRulesAccepted],
+    [employee.id, employee.name, employee.officeBranch, persistWorkspace, syncCommunityChange, ugcRulesAccepted],
   );
 
   const upvoteForumReply = useCallback(
     (postId, replyId) => {
-      setForumPosts((prev) =>
-        prev.map((post) => {
+      setForumPosts((prev) => {
+        const next = prev.map((post) => {
           if (post.id !== postId) return post;
           return {
             ...post,
@@ -2164,14 +2520,27 @@ export const WellnessProvider = ({ children }) => {
               };
             }),
           };
-        }),
-      );
+        });
+        persistWorkspace({ forumPosts: next });
+        return next;
+      });
+      if (!postId.startsWith('tmp-') && !replyId.startsWith('tmp-')) {
+        syncCommunityChange(
+          () => api.upvoteForumReply(postId, replyId),
+          (res) => setForumPosts((prev) => replaceById(prev, postId, res.post)),
+        );
+      }
     },
-    [employee.id],
+    [employee.id, persistWorkspace, syncCommunityChange],
   );
 
+  // only the person who asked can pick the best answer
   const markReplyAsAcceptedSolution = useCallback(
     (postId, replyId) => {
+      const target = forumPosts.find((p) => p.id === postId);
+      if (!target || (target.authorId !== employee.id && !target.isMine)) {
+        return { ok: false, error: 'Only the author of the question can mark the accepted answer.' };
+      }
       setForumPosts((prev) => {
         const next = prev.map((post) => {
           if (post.id !== postId) return post;
@@ -2179,50 +2548,147 @@ export const WellnessProvider = ({ children }) => {
           return {
             ...post,
             acceptedReplyId: isTogglingOff ? null : replyId,
-            replies: post.replies.map((r) => ({
-              ...r,
-              isAcceptedSolution: !isTogglingOff && r.id === replyId,
-            })),
+            replies: post.replies.map((r) => ({ ...r, isAcceptedSolution: !isTogglingOff && r.id === replyId })),
           };
         });
         persistWorkspace({ forumPosts: next });
         return next;
       });
+      if (!postId.startsWith('tmp-') && !replyId.startsWith('tmp-')) {
+        syncCommunityChange(
+          () => api.setAcceptedReply(postId, replyId),
+          (res) => setForumPosts((prev) => replaceById(prev, postId, res.post)),
+        );
+      }
+      return { ok: true };
     },
-    [persistWorkspace],
+    [employee.id, forumPosts, persistWorkspace, syncCommunityChange],
   );
 
-  const resetAllAppData = useCallback(async () => {
-    await deleteAccount();
-  }, [deleteAccount]);
+  // account security (server mode)
+  const changePassword = useCallback(async (currentPassword, newPassword) => {
+    if (!isCloud) return { ok: false, error: 'Password changes need the PulseCorp server.' };
+    try {
+      const res = await api.changePassword(currentPassword, newPassword);
+      // all old tokens are now invalid, keep this phone logged in with the new one
+      await authSession.save(res.token);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err?.message || 'Could not change your password.' };
+    }
+  }, []);
+
+  const logoutEverywhere = useCallback(async () => {
+    if (!isCloud) return { ok: false, error: 'This needs the PulseCorp server.' };
+    try {
+      await api.logoutEverywhere();
+      await logout();
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err?.message || 'Could not sign out other devices.' };
+    }
+  }, [logout]);
+
+  // profile photo
+  // source: 'library' or 'camera'. returns { ok, cancelled, error }
+  const updateProfilePhoto = useCallback(
+    async (source = 'library') => {
+      if (!userProfile) return { ok: false, error: 'Please log in first.' };
+      try {
+        const photo = await pickProfilePhoto(source);
+        if (!photo) return { ok: false, cancelled: true };
+        if (isCloud) {
+          const res = await api.uploadAvatar(photo.mimeType, photo.base64);
+          const saved = await applyServerProfile(res.profile);
+          syncEmployeeStateFromProfile(saved, metricsRef.current);
+        } else {
+          // offline mode: keep the small photo inside the saved profile on this phone
+          const saved = await saveProfileLocally({ ...userProfile, photoUrl: photo.dataUri });
+          syncEmployeeStateFromProfile(saved, metricsRef.current);
+        }
+        return { ok: true };
+      } catch (err) {
+        logWarn('profile.photo', err);
+        return { ok: false, error: err?.message || 'Could not update your photo.' };
+      }
+    },
+    [applyServerProfile, saveProfileLocally, syncEmployeeStateFromProfile, userProfile],
+  );
+
+  const removeProfilePhoto = useCallback(async () => {
+    if (!userProfile) return { ok: false, error: 'Please log in first.' };
+    try {
+      if (isCloud) {
+        const res = await api.deleteAvatar();
+        await applyServerProfile(res.profile);
+      } else {
+        await saveProfileLocally({ ...userProfile, photoUrl: null });
+      }
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err?.message || 'Could not remove your photo.' };
+    }
+  }, [applyServerProfile, saveProfileLocally, userProfile]);
+
+  // HR: ID card review
+  const listPendingIdCards = useCallback(async () => {
+    if (!isCloud) return { ok: false, error: 'ID review needs the PulseCorp server.' };
+    try {
+      const res = await api.hrListIdCards();
+      return { ok: true, submissions: res.submissions };
+    } catch (err) {
+      return { ok: false, error: err?.message || 'Could not load pending ID cards.' };
+    }
+  }, []);
+
+  const loadIdCardImage = useCallback(async (userId) => {
+    try {
+      const res = await api.hrGetIdCardImage(userId);
+      return { ok: true, uri: `data:${res.mimeType};base64,${res.base64}` };
+    } catch (err) {
+      return { ok: false, error: err?.message || 'Could not load the ID photo.' };
+    }
+  }, []);
+
+  const reviewIdCard = useCallback(async (userId, status) => {
+    try {
+      await api.hrReviewIdCard(userId, status);
+      refreshCompanyDataFromServer();
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err?.message || 'Could not save the review.' };
+    }
+  }, [refreshCompanyDataFromServer]);
 
   const blockedIdSet = new Set(blockedUsers.map((u) => u.id));
   const visibleForumPosts = forumPosts.filter((p) => !blockedIdSet.has(p.authorId));
   const visibleChatMessages = chatMessages.filter((m) => !blockedIdSet.has(m.senderId));
 
-  const pedometerStatus =
-    liveDiagnostics.sensorStatus === 'LIVE_PEDOMETER_STREAMING'
-      ? 'active'
-      : liveDiagnostics.sensorStatus === 'PERMISSION_REQUIRED'
-      ? 'permission_denied'
-      : 'unavailable';
-
   return (
     <WellnessContext.Provider
       value={{
-        userAuth,
         userProfile,
         onboardingStep,
         setOnboardingStep,
         companies,
         companyRoster,
         liveDiagnostics,
+        // true = server + MongoDB, false = this phone only
+        isCloudMode: isCloud,
+        serverUrl: API_BASE_URL,
+        usingOfflineCache,
         signUpWithEmail,
         loginWithEmail,
-        verifyOtpSession,
         logout,
+        changePassword,
+        logoutEverywhere,
+        updateProfilePhoto,
+        removeProfilePhoto,
+        listPendingIdCards,
+        loadIdCardImage,
+        reviewIdCard,
         deleteAccount,
-        saveBiometricOnboarding,
+        saveBodyInfo,
         selectCompanyForUser,
         registerAndSelectCompany,
         submitAndVerifyIdCard,
@@ -2233,22 +2699,15 @@ export const WellnessProvider = ({ children }) => {
 
         employee,
         metrics,
-        wearable,
         syncState,
         isSyncing:
           syncState === 'requesting_permissions' ||
           syncState === 'reading_records' ||
           syncState === 'updating_profile',
-        isSandboxMode: false,
         isGateUnlocked,
-        isAuthModalOpen,
-        setIsAuthModalOpen,
         activeTab,
         setActiveTab,
         moveSubTab,
-        setMoveSubTab,
-        rhythmRange,
-        setRhythmRange,
         currentQuote,
         selectedQuoteCategory,
         favoriteQuoteIds,
@@ -2267,15 +2726,34 @@ export const WellnessProvider = ({ children }) => {
         healthSyncPaused,
         togglePauseHealthSync,
         disconnectHealthSource,
-        notifications,
+        notifications: notifications.map((n) => ({ ...n, timeAgo: formatRelativeTime(n.createdAt) })),
         notificationPrefs,
         updateNotificationPrefs,
-        pedometerStatus,
-        liveSensorSteps: liveDiagnostics.liveSessionStepDelta,
+        hasCheckedInToday: lastCheckInDateKey === getTodayDateKey(),
         directoryEmployees,
         proposedActivities,
         selectedWinningActivity,
-        walkingCompetition,
+        walkingCompetition: {
+          ...walkingCompetition,
+          isEnded: walkingCompetition.isEnded || secondsUntil(walkingCompetition.endTimeIso) === 0,
+        },
+        // last 7 days for the weekly recap (utils/weeklySummary.js)
+        weeklySummary: computeWeeklySummary({
+          weeklyTrend: metrics.steps.weeklyTrend,
+          serverDays: serverDailyMetrics,
+          hydrationHistory,
+          mindfulHistory: mindfulSessionHistory,
+          activityLogs,
+          dailyStepsGoal: goals.dailyStepsGoal,
+        }),
+        reminderStatus,
+        appBooting,
+        // mindful minutes today (mindfulMinutes is the all-time total)
+        mindfulMinutesToday: mindfulSessionHistory
+          .filter((s) => getTodayDateKey(new Date(s.completedAt)) === getTodayDateKey())
+          .reduce((sum, s) => sum + (Number(s.durationMinutes) || 0), 0),
+        canManageCompetition,
+        communitySyncError,
         privacyAuditLogs,
         chatRooms,
         chatMessages: visibleChatMessages,
@@ -2289,27 +2767,18 @@ export const WellnessProvider = ({ children }) => {
         reportCommunityContent,
         getCompanyAggregateInsights,
         unlockDailyGate,
-        openOnboardingFlow,
-        loginAsDemoEmployee,
-        loginAsDemoHrAdmin,
-        loginWithCredentials,
-        syncWearable,
         refreshQuote,
-        setQuoteCategory,
         toggleFavoriteQuote,
         addWaterIntake,
-        resetWaterIntake,
         logWorkoutActivity,
         toggleJoinChallenge,
         updateProfileAndGoals,
-        selectWearableProvider,
         completeMindfulSession,
         checkInDailyStreak,
         markAllNotificationsRead,
         proposeWellnessActivity,
         toggleVoteWellnessActivity,
         toggleJoinWellnessActivity,
-        approveActivityByHr,
         setCompetitionScope,
         simulateCompetitionEnd,
         resetCompetitionTimer,
@@ -2321,7 +2790,6 @@ export const WellnessProvider = ({ children }) => {
         addForumReply,
         upvoteForumReply,
         markReplyAsAcceptedSolution,
-        resetAllAppData,
       }}
     >
       {children}

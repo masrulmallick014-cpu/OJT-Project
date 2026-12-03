@@ -10,6 +10,15 @@ const OPTIONAL_NATIVE_MODULES = new Set([
 ]);
 
 config.resolver = config.resolver || {};
+
+// The backend/ folder is a separate Node.js server. Never bundle it into the mobile app.
+const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const backendPattern = new RegExp(`^${escapeRegExp(path.join(__dirname, 'backend'))}[\\\\/].*`);
+const existingBlockList = config.resolver.blockList;
+config.resolver.blockList = existingBlockList
+  ? [].concat(existingBlockList, backendPattern)
+  : backendPattern;
+
 const defaultResolveRequest = config.resolver.resolveRequest;
 
 config.resolver.resolveRequest = (context, moduleName, platform) => {

@@ -1,18 +1,28 @@
 import { Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as ImagePicker from 'expo-image-picker';
+import { logWarn } from '../utils/logger';
 
 const COMPANIES_STORAGE_KEY = '@pulsecorp_companies_db_v2';
 const ROSTER_STORAGE_KEY = '@pulsecorp_company_roster_db_v2';
 const ID_SUBMISSIONS_STORAGE_KEY = '@pulsecorp_id_submissions_db_v2';
 
-const getNativeImagePicker = () => {
-  try {
-    // eslint-disable-next-line no-eval
-    return eval('require')('expo-image-picker');
-  } catch {
-    return null;
-  }
-};
+// rough size in bytes of a base64 string (4 chars = 3 bytes)
+const base64Bytes = (b64) => (b64 ? Math.floor((b64.length * 3) / 4) : 0);
+
+// image picker result -> the shape we use in the app
+function toIdCardAsset(asset, prefix) {
+  const base64 = asset.base64 || null;
+  return {
+    uri: asset.uri,
+    base64,
+    width: asset.width || 0,
+    height: asset.height || 0,
+    fileSize: asset.fileSize || base64Bytes(base64),
+    mimeType: asset.mimeType || 'image/jpeg',
+    fileName: asset.fileName || `${prefix}_${Date.now()}.jpg`,
+  };
+}
 
 class CompanyVerificationService {
   constructor() {
@@ -41,8 +51,8 @@ class CompanyVerificationService {
     listeners.forEach((cb) => {
       try {
         cb(latest);
-      } catch {
-        // ignore listener error
+      } catch (err) {
+        logWarn('companyService', err);
       }
     });
   }
@@ -70,8 +80,8 @@ class CompanyVerificationService {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed)) return parsed;
       }
-    } catch {
-      // ignore error
+    } catch (err) {
+      logWarn('companyService', err);
     }
     return [];
   }
@@ -127,8 +137,8 @@ class CompanyVerificationService {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed)) return parsed;
       }
-    } catch {
-      // ignore
+    } catch (err) {
+      logWarn('companyService', err);
     }
     return [];
   }
@@ -215,8 +225,9 @@ class CompanyVerificationService {
             img.onload = () => {
               resolve({
                 uri: dataUri,
-                width: img.naturalWidth || 800,
-                height: img.naturalHeight || 500,
+                base64: dataUri.replace(/^data:[^;]+;base64,/, ''),
+                width: img.naturalWidth || 0,
+                height: img.naturalHeight || 0,
                 fileSize: file.size,
                 mimeType: file.type || 'image/jpeg',
                 fileName: file.name || `id_card_${Date.now()}.jpg`,
@@ -234,56 +245,26 @@ class CompanyVerificationService {
       });
     }
 
-    const ImagePicker = getNativeImagePicker();
-    if (!ImagePicker) {
-      throw new Error(
-        'Camera / Gallery module (expo-image-picker) is not available in this build.',
-      );
-    }
+    // quality 0.6 keeps the photo small enough to upload (< 4 MB)
+    const pickerOptions = { mediaTypes: ['images'], allowsEditing: true, quality: 0.6, base64: true };
 
     if (source === 'camera') {
       const perm = await ImagePicker.requestCameraPermissionsAsync();
       if (!perm.granted) {
         throw new Error('Camera permission was denied. Please enable camera access in Settings.');
       }
-      const res = await ImagePicker.launchCameraAsync({
-        mediaTypes: ImagePicker.MediaTypeOptions?.Images ?? 'images',
-        allowsEditing: true,
-        quality: 0.85,
-      });
+      const res = await ImagePicker.launchCameraAsync(pickerOptions);
       if (res.canceled || !res.assets?.length) return null;
-      const asset = res.assets[0];
-      return {
-        uri: asset.uri,
-        width: asset.width || 640,
-        height: asset.height || 400,
-        fileSize: asset.fileSize || 48000,
-        mimeType: asset.mimeType || 'image/jpeg',
-        fileName: asset.fileName || `id_camera_${Date.now()}.jpg`,
-      };
-    } else {
-      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-      if (!perm.granted) {
-        throw new Error(
-          'Photo library permission was denied. Please enable media access in Settings.',
-        );
-      }
-      const res = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ImagePicker.MediaTypeOptions?.Images ?? 'images',
-        allowsEditing: true,
-        quality: 0.85,
-      });
-      if (res.canceled || !res.assets?.length) return null;
-      const asset = res.assets[0];
-      return {
-        uri: asset.uri,
-        width: asset.width || 640,
-        height: asset.height || 400,
-        fileSize: asset.fileSize || 48000,
-        mimeType: asset.mimeType || 'image/jpeg',
-        fileName: asset.fileName || `id_gallery_${Date.now()}.jpg`,
-      };
+      return toIdCardAsset(res.assets[0], 'id_camera');
     }
+
+    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!perm.granted) {
+      throw new Error('Photo library permission was denied. Please enable media access in Settings.');
+    }
+    const res = await ImagePicker.launchImageLibraryAsync(pickerOptions);
+    if (res.canceled || !res.assets?.length) return null;
+    return toIdCardAsset(res.assets[0], 'id_gallery');
   }
 
   async submitIdCardUpload(uid, companyId, asset) {
@@ -328,12 +309,8 @@ class CompanyVerificationService {
     return submission;
   }
 
-  /**
-   * Honest local ID submission handler:
-   * Checks basic image dimensions/integrity and records the upload as `UNDER_REVIEW`
-   * ("Submitted for HR Review"). It does NOT auto-verify users through synthetic text
-   * or pretend to run cloud AI verification.
-   */
+  // ID card upload (offline mode).
+  // checks the image and marks it UNDER_REVIEW. we don't auto-verify anyone.
   async verifyEmployeeIdCard(uid, companyId, userProfile, asset, optionalNote) {
     const existingRaw = await AsyncStorage.getItem(ID_SUBMISSIONS_STORAGE_KEY);
     const submissions = existingRaw ? JSON.parse(existingRaw) : [];
@@ -384,7 +361,7 @@ class CompanyVerificationService {
       };
     }
 
-    // Keep status honestly as UNDER_REVIEW until an HR admin reviews it
+    // stays UNDER_REVIEW until HR checks it
     submissions[subIdx].status = 'UNDER_REVIEW';
     submissions[subIdx].reviewedAt = null;
     submissions[subIdx].rejectionReason = null;
@@ -489,8 +466,8 @@ class CompanyVerificationService {
           type: 'ROSTER_UPDATED',
           companyId: userProfile.companyId,
         });
-      } catch {
-        // ignore
+      } catch (err) {
+        logWarn('companyService', err);
       }
     }
 

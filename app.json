@@ -29,19 +29,10 @@
         "android.permission.health.READ_HEART_RATE",
         "android.permission.health.READ_SLEEP"
       ],
-      "intentFilters": [
-        {
-          "action": "androidx.health.ACTION_SHOW_PERMISSIONS_RATIONALE",
-          "category": [
-            "android.intent.category.DEFAULT"
-          ]
-        },
-        {
-          "action": "android.permission.health.START_ONBOARDING",
-          "category": [
-            "android.intent.category.DEFAULT"
-          ]
-        }
+      "blockedPermissions": [
+        "android.permission.RECORD_AUDIO",
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE"
       ]
     },
     "web": {
@@ -49,7 +40,33 @@
       "backgroundColor": "#FAF8F3"
     },
     "plugins": [
-      "./plugins/withHealthConnectRationale.js"
+      "./plugins/withHealthConnectRationale.js",
+      "expo-secure-store",
+      "expo-notifications",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "PulseCorp lets you choose a photo of your company ID card for HR review.",
+          "cameraPermission": "PulseCorp lets you take a photo of your company ID card for HR review.",
+          "microphonePermission": false
+        }
+      ],
+      "react-native-health-connect",
+      "react-native-health",
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "minSdkVersion": 26
+          }
+        }
+      ],
+      [
+        "expo-sensors",
+        {
+          "motionPermission": "PulseCorp uses motion data to count your steps."
+        }
+      ]
     ]
   }
 }

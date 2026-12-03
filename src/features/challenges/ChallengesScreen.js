@@ -11,7 +11,9 @@ import {
 import { LinearGradient } from 'expo-linear-gradient';
 import { useWellness } from '../../context/WellnessContext';
 import { colors } from '../../theme/colors';
+import { Avatar } from '../../components/common/Avatar';
 import { companyService } from '../../services/companyService';
+import { useCountdown } from '../../utils/useCountdown';
 import { Icon } from '../../components/common/Icon';
 import {
   triggerHapticImpact,
@@ -22,8 +24,8 @@ import {
 const SPRINT_CHALLENGES = [
   {
     id: 'chg-steps-bloom',
-    title: 'Mindful Morning Walk',
-    subtitle: 'Walk at your own pace toward your daily step goal.',
+    title: '🚶 Morning Walk',
+    subtitle: 'Walk at your own pace.',
     category: 'Steps',
     targetLabel: 'Goal: Daily Step Target',
     targetValue: 8000,
@@ -31,8 +33,8 @@ const SPRINT_CHALLENGES = [
   },
   {
     id: 'chg-hydration-bloom',
-    title: 'Daily Hydration Habit',
-    subtitle: 'Reach 2,500 ml of water across your workday.',
+    title: '💧 Water Habit',
+    subtitle: '2.5 L a day.',
     category: 'Hydration',
     targetLabel: 'Goal: 2,500 ml / day',
     targetValue: 2500,
@@ -40,8 +42,8 @@ const SPRINT_CHALLENGES = [
   },
   {
     id: 'chg-mindful-bloom',
-    title: 'Mindful Pause Routine',
-    subtitle: 'Take 6 minutes of guided breathing or screen breaks.',
+    title: '🧘 Calm Breaks',
+    subtitle: '6 calm minutes a day.',
     category: 'Mindfulness',
     targetLabel: 'Goal: 6 mindful mins',
     targetValue: 6,
@@ -53,7 +55,7 @@ function formatDaysHoursLeft(totalSec) {
   const safe = Math.max(0, totalSec);
   const days = Math.floor(safe / 86400);
   const hours = Math.floor((safe % 86400) / 3600);
-  return `${days}d ${hours}h remaining`;
+  return `${days}d ${hours}h left`;
 }
 
 export const ChallengesScreen = () => {
@@ -64,11 +66,12 @@ export const ChallengesScreen = () => {
     forceSyncNow,
     metrics,
     hydration,
-    mindfulMinutes,
+    mindfulMinutesToday,
     walkingCompetition,
     setCompetitionScope,
     simulateCompetitionEnd,
     resetCompetitionTimer,
+    canManageCompetition,
     joinedChallengeIds,
     customChallenges,
     createCustomChallenge,
@@ -76,6 +79,7 @@ export const ChallengesScreen = () => {
     updatePersonalizationPrefs,
     toggleJoinChallenge,
     isSyncing,
+    isCloudMode,
   } = useWellness();
 
   const [winnerModalVisible, setWinnerModalVisible] = useState(false);
@@ -97,8 +101,10 @@ export const ChallengesScreen = () => {
   }, [companyRoster]);
 
   useEffect(() => {
-    if (!userProfile?.companyId) {
-      return;
+    // server mode: leaderboard comes from the server (WellnessContext reloads it).
+    // the local roster is only used offline
+    if (!userProfile?.companyId || isCloudMode) {
+      return undefined;
     }
     const unsubscribe = companyService.subscribeToCompanyLeaderboard(
       userProfile.companyId,
@@ -109,7 +115,7 @@ export const ChallengesScreen = () => {
     return () => {
       unsubscribe();
     };
-  }, [userProfile?.companyId]);
+  }, [userProfile?.companyId, isCloudMode]);
 
   const showToast = (msg) => {
     setToastMsg(msg);
@@ -137,20 +143,21 @@ export const ChallengesScreen = () => {
     }
     if (chg.category === 'Active Minutes') {
       const goal = chg.targetValue || 20;
+      // daily goal, so only today's numbers
       const current =
         (metrics.steps.activeMinutes || Math.round(metrics.steps.current / 100)) +
-        mindfulMinutes;
+        mindfulMinutesToday;
       const pct = Math.min(100, Math.round((current / Math.max(1, goal)) * 100));
       return {
-        currentLabel: `${current} / ${goal} active mins`,
+        currentLabel: `${current} / ${goal} min today`,
         pct,
       };
     }
     const goal = chg.targetValue;
-    const current = mindfulMinutes;
+    const current = mindfulMinutesToday;
     const pct = Math.min(100, Math.round((current / Math.max(1, goal)) * 100));
     return {
-      currentLabel: `${current} / ${goal} mindful mins`,
+      currentLabel: `${current} / ${goal} calm min`,
       pct,
     };
   };
@@ -165,6 +172,7 @@ export const ChallengesScreen = () => {
     const mappedFromRoster = companyMembers.map((m) => ({
       id: m.uid,
       name: m.fullName || 'Team Member',
+      photoUrl: m.uid === userProfile?.uid ? userProfile?.photoUrl : m.photoUrl,
       department: m.department,
       officeBranch: m.companyName,
       verificationStatus: m.verificationStatus,
@@ -197,22 +205,26 @@ export const ChallengesScreen = () => {
     rankedList.find((r) => r.id === employee.id) || rankedList[0];
   const topThree = rankedList.slice(0, 3);
   const leaderEntry = rankedList[0];
-  const timeLeftLabel = walkingCompetition.isEnded
-    ? 'Challenge ended'
-    : formatDaysHoursLeft(walkingCompetition.remainingSeconds);
+  const secondsLeft = useCountdown(walkingCompetition.endTimeIso, { paused: walkingCompetition.isEnded });
+  const timeLeftLabel =
+    walkingCompetition.isEnded || secondsLeft === 0 ? 'Challenge ended' : formatDaysHoursLeft(secondsLeft);
 
   const handleSimulateEnd = async () => {
     await triggerHapticNotification();
-    simulateCompetitionEnd();
+    const res = await simulateCompetitionEnd();
+    if (res && !res.ok) {
+      showToast(res.error);
+      return;
+    }
     setWinnerModalVisible(true);
   };
 
   const handleResetTimer = async () => {
     await triggerHapticNotification();
     const hrs = parseInt(compHoursInput, 10) || 48;
-    resetCompetitionTimer(compTitleInput, hrs, compPrizeInput);
+    const res = await resetCompetitionTimer(compTitleInput, hrs, compPrizeInput);
     setHrResetModalVisible(false);
-    showToast('Updated team walking challenge.');
+    showToast(res && !res.ok ? res.error : 'Updated team walking challenge.');
   };
 
   return (
@@ -238,10 +250,7 @@ export const ChallengesScreen = () => {
           }}
         >
           <View style={{ flex: 1 }}>
-            <Text style={styles.pageTitle}>Challenges</Text>
-            <Text style={[styles.pageSubtitle, { marginBottom: 0 }]}>
-              Inclusive movement, active-minute, and mindful challenges.
-            </Text>
+            <Text style={[styles.pageSubtitle, { marginBottom: 0 }]}>🚶 Move · 🧘 Breathe · 🏆 Win together</Text>
           </View>
           <TouchableOpacity
             style={{
@@ -262,7 +271,6 @@ export const ChallengesScreen = () => {
           </TouchableOpacity>
         </View>
 
-        {/* Keep Personal Progress Private Toggle */}
         <View
           style={{
             backgroundColor: '#FFFFFF',
@@ -277,26 +285,22 @@ export const ChallengesScreen = () => {
             gap: 10,
           }}
         >
-          <View style={{ flex: 1 }}>
-            <Text style={{ fontSize: 13.5, fontWeight: '700', color: colors.textPrimary }}>
-              {personalizationPrefs?.keepChallengeProgressPrivate
-                ? '🔒 Personal Progress Is Private'
-                : 'Share Progress on Team Board'}
-            </Text>
-            <Text style={{ fontSize: 11.5, color: colors.textSecondary, marginTop: 2 }}>
-              {personalizationPrefs?.keepChallengeProgressPrivate
-                ? 'Your individual numbers are hidden from rankings while you still earn challenge badges.'
-                : 'Tap to hide your personal step count from the workspace leaderboard.'}
-            </Text>
-          </View>
+          <Icon
+            name={personalizationPrefs?.keepChallengeProgressPrivate ? 'lock' : 'eye'}
+            size={22}
+            color={colors.primaryGlow}
+          />
+          <Text style={{ flex: 1, fontSize: 14, fontWeight: '700', color: colors.textPrimary }}>
+            {personalizationPrefs?.keepChallengeProgressPrivate ? 'Hidden from rankings' : 'Shown on rankings'}
+          </Text>
           <TouchableOpacity
             style={{
               minHeight: 42,
               paddingHorizontal: 12,
               borderRadius: 10,
               backgroundColor: personalizationPrefs?.keepChallengeProgressPrivate
-                ? '#EBF3EC'
-                : '#EFECE6',
+                ? '#ECE3FB'
+                : '#EBEBEF',
               justifyContent: 'center',
             }}
             onPress={() => {
@@ -306,67 +310,54 @@ export const ChallengesScreen = () => {
                 showLeaderboardRankings: !nextPriv,
               });
               showToast(
-                nextPriv
-                  ? 'Your challenge progress is now private.'
-                  : 'Your progress is visible on the team board.',
+                nextPriv ? 'Hidden' : 'Visible',
               );
             }}
             accessibilityRole="button"
           >
             <Text style={{ fontSize: 12, fontWeight: '700', color: colors.primary }}>
-              {personalizationPrefs?.keepChallengeProgressPrivate
-                ? 'Private ✓'
-                : 'Make Private'}
+              {personalizationPrefs?.keepChallengeProgressPrivate ? 'Show me' : 'Hide me'}
             </Text>
           </TouchableOpacity>
         </View>
 
-        {/* Shared Cooperative Small-Team Goal (Non-Competitive) */}
         <View
           style={{
-            backgroundColor: '#EBF3EC',
+            backgroundColor: '#ECE3FB',
             borderRadius: 20,
             padding: 16,
             borderWidth: 1,
-            borderColor: '#CBE0CF',
+            borderColor: '#E0D2F9',
             marginBottom: 14,
           }}
         >
-          <Text
-            style={{
-              fontSize: 10,
-              fontWeight: '800',
-              color: colors.primary,
-              letterSpacing: 0.8,
-            }}
-          >
-            COOPERATIVE SHARED TEAM GOAL · NO INDIVIDUAL RANKING
-          </Text>
-          <Text
-            style={{
-              fontSize: 16.5,
-              fontWeight: '700',
-              color: colors.textPrimary,
-              marginTop: 3,
-            }}
-          >
-            120 Collective Active &amp; Mindful Minutes
-          </Text>
-          <Text style={{ fontSize: 12, color: colors.textSecondary, marginTop: 2 }}>
-            Everyone contributes walking, stretching, or breathing minutes to one shared team
-            milestone—no individual comparisons.
-          </Text>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+            <Icon name="users" size={26} color={colors.primaryGlow} />
+            <View style={{ flex: 1 }}>
+              <Text style={{ fontSize: 10, fontWeight: '800', color: colors.primary, letterSpacing: 0.8 }}>
+                TEAM GOAL
+              </Text>
+              <Text style={{ fontSize: 16.5, fontWeight: '700', color: colors.textPrimary, marginTop: 2 }}>
+                120 minutes together
+              </Text>
+            </View>
+          </View>
           {(() => {
+            // my active minutes + today's mindful minutes +
+            // teammates' minutes estimated from the steps they synced today
             const myMins =
               (metrics.steps.activeMinutes || Math.round(metrics.steps.current / 100)) +
-              mindfulMinutes;
-            const sharedTotal = Math.min(120, 64 + myMins);
+              mindfulMinutesToday;
+            const teammateMins = rankedList
+              .filter((r) => r.id !== userProfile?.uid)
+              .reduce((sum, r) => sum + Math.round((r.liveSteps || 0) / 100), 0);
+            const sharedTotal = Math.min(120, myMins + teammateMins);
             const pct = Math.min(100, Math.round((sharedTotal / 120) * 100));
             return (
               <View style={{ marginTop: 10 }}>
                 <View style={styles.progressLabelsRow}>
                   <Text style={styles.progressCurrentText}>
-                    Shared Team Progress: {sharedTotal} / 120 mins (Your contribution: {myMins}m)
+                    {sharedTotal}/120 min · you {myMins}m · 👥 {Math.max(0, rankedList.length - 1)}
                   </Text>
                   <Text style={styles.progressPctText}>{pct}%</Text>
                 </View>
@@ -378,10 +369,9 @@ export const ChallengesScreen = () => {
           })()}
         </View>
 
-        {/* 1. Clear Opt-In Personal & Small-Team Challenges with Goal, Progress, Time Remaining, and Join/Leave */}
         <View style={styles.listCard}>
           <Text style={styles.sectionHeaderLabel}>
-            PERSONAL &amp; SMALL-TEAM CHALLENGES ({joinedChallengeIds.length} JOINED)
+            CHALLENGES · {joinedChallengeIds.length} JOINED
           </Text>
           {[...(customChallenges || []), ...SPRINT_CHALLENGES].map((chg) => {
             const joined = joinedChallengeIds.includes(chg.id);
@@ -392,11 +382,11 @@ export const ChallengesScreen = () => {
                   <View style={styles.categoryBadge}>
                     <Text style={styles.categoryBadgeText}>
                       {chg.category}
-                      {chg.scope === 'PRIVATE_SMALL_TEAM' ? ' · Private Team' : ''}
+                      {chg.scope === 'PRIVATE_SMALL_TEAM' ? ' · 🔒' : ''}
                     </Text>
                   </View>
                   <Text style={styles.timeLeftMetaText}>
-                    {chg.durationDays ? `${chg.durationDays}d duration · ` : ''}
+                    {chg.durationDays ? `${chg.durationDays}d · ` : ''}
                     {timeLeftLabel}
                   </Text>
                 </View>
@@ -416,11 +406,10 @@ export const ChallengesScreen = () => {
                   </Text>
                 )}
 
-                {/* Progress Bar & Goal Details */}
                 <View style={styles.progressSection}>
                   <View style={styles.progressLabelsRow}>
                     <Text style={styles.progressCurrentText}>
-                      Progress: {prog.currentLabel}
+                      {prog.currentLabel}
                     </Text>
                     <Text style={styles.progressPctText}>{prog.pct}%</Text>
                   </View>
@@ -436,7 +425,7 @@ export const ChallengesScreen = () => {
 
                 <View style={styles.challengeActionRow}>
                   <Text style={styles.membershipStateText}>
-                    {joined ? '✓ You are participating' : 'Optional · Not joined'}
+                    {joined ? '✓ Joined' : ''}
                   </Text>
                   <TouchableOpacity
                     style={[
@@ -448,8 +437,8 @@ export const ChallengesScreen = () => {
                       toggleJoinChallenge(chg.id);
                       showToast(
                         joined
-                          ? `Left ${chg.title}. You can rejoin anytime.`
-                          : `Joined ${chg.title}! Move at your own pace.`,
+                          ? `Left ${chg.title}`
+                          : `Joined ${chg.title}!`,
                       );
                     }}
                     accessibilityRole="button"
@@ -463,7 +452,7 @@ export const ChallengesScreen = () => {
                         joined && styles.leaveChallengeBtnText,
                       ]}
                     >
-                      {joined ? 'Leave Challenge' : 'Join Challenge'}
+                      {joined ? 'Leave' : 'Join'}
                     </Text>
                   </TouchableOpacity>
                 </View>
@@ -472,9 +461,8 @@ export const ChallengesScreen = () => {
           })}
         </View>
 
-        {/* 2. Team Walking Sprint Card */}
         <LinearGradient
-          colors={['#DFECE2', '#E8F2EA', '#F2F7F3']}
+          colors={['#E0D2F9', '#E9DFFB', '#F2EDFC']}
           style={styles.competitionBanner}
         >
           <View style={styles.compTopRow}>
@@ -488,31 +476,29 @@ export const ChallengesScreen = () => {
               <Text style={styles.compStatusPillText}>{timeLeftLabel}</Text>
             </View>
 
-            <TouchableOpacity
-              style={styles.hrConfigBtn}
-              onPress={() => setHrResetModalVisible(true)}
-              accessibilityRole="button"
-              accessibilityLabel="Configure walking challenge timer"
-            >
-              <Text style={styles.hrConfigBtnText}>Edit Sprint</Text>
-            </TouchableOpacity>
+            {canManageCompetition && (
+              <TouchableOpacity
+                style={styles.hrConfigBtn}
+                onPress={() => setHrResetModalVisible(true)}
+                accessibilityRole="button"
+                accessibilityLabel="Configure walking challenge timer"
+              >
+                <Text style={styles.hrConfigBtnText}>Edit</Text>
+              </TouchableOpacity>
+            )}
           </View>
 
           <Text style={styles.compTitle}>{walkingCompetition.title}</Text>
-          <Text style={styles.compPrizeText}>
-            Goal: Team step activity · Recognition: {walkingCompetition.prizeBadge}
-          </Text>
+          <Text style={styles.compPrizeText}>🏅 {walkingCompetition.prizeBadge}</Text>
           <Text style={styles.compLeaderText}>
-            Current Pacesetter: {leaderEntry?.name || 'No steps logged yet'} (
-            {(leaderEntry?.liveSteps ?? 0).toLocaleString()} steps)
+            👑 {leaderEntry?.name || 'Nobody yet'} · {(leaderEntry?.liveSteps ?? 0).toLocaleString()} steps
           </Text>
 
           {walkingCompetition.isEnded && walkingCompetition.winnerEmployeeName && (
             <View style={styles.declaredWinnerBanner}>
               <Icon name="crown" size={16} color="#9A6B1F" />
               <Text style={styles.declaredWinnerText}>
-                Sprint Pacesetter: {walkingCompetition.winnerEmployeeName} (
-                {walkingCompetition.winnerSteps?.toLocaleString()} steps)
+                {walkingCompetition.winnerEmployeeName} · {walkingCompetition.winnerSteps?.toLocaleString()} steps
               </Text>
             </View>
           )}
@@ -523,29 +509,30 @@ export const ChallengesScreen = () => {
               onPress={async () => {
                 await triggerHapticImpact();
                 await forceSyncNow();
-                showToast('Updated your steps on the local team board.');
+                showToast('Steps updated');
               }}
               accessibilityRole="button"
               accessibilityLabel="Refresh my steps on the team board"
             >
               <Icon name="refresh" size={14} color="#FFFFFF" />
               <Text style={styles.syncMyStepsBtnText}>
-                {isSyncing ? 'Updating...' : 'Refresh My Steps'}
+                {isSyncing ? 'Updating…' : 'Refresh'}
               </Text>
             </TouchableOpacity>
 
-            <TouchableOpacity
-              style={styles.simulateEndBtn}
-              onPress={handleSimulateEnd}
-              accessibilityRole="button"
-              accessibilityLabel="Preview challenge completion summary"
-            >
-              <Text style={styles.simulateEndBtnText}>Preview Summary</Text>
-            </TouchableOpacity>
+            {canManageCompetition && (
+              <TouchableOpacity
+                style={styles.simulateEndBtn}
+                onPress={handleSimulateEnd}
+                accessibilityRole="button"
+                accessibilityLabel="End the challenge and show the summary"
+              >
+                <Text style={styles.simulateEndBtnText}>End now</Text>
+              </TouchableOpacity>
+            )}
           </View>
         </LinearGradient>
 
-        {/* 3. Office Scope Toggle */}
         <View style={styles.scopeToggleRow}>
           <TouchableOpacity
             style={[
@@ -565,7 +552,7 @@ export const ChallengesScreen = () => {
                   styles.scopeBtnTextActive,
               ]}
             >
-              My Workspace ({(employee.officeBranch || 'Team').split('·')[0].trim()})
+              🏢 {(employee.officeBranch || 'My team').split('·')[0].trim()}
             </Text>
           </TouchableOpacity>
 
@@ -587,26 +574,18 @@ export const ChallengesScreen = () => {
                   styles.scopeBtnTextActive,
               ]}
             >
-              All Offices
+              🌍 All
             </Text>
           </TouchableOpacity>
         </View>
 
-        {/* 4. Top-3 Podium */}
         {topThree.length > 0 && (
           <View style={styles.podiumCard}>
-            <Text style={styles.sectionHeaderLabel}>TEAM STEP HIGHLIGHTS</Text>
+            <Text style={styles.sectionHeaderLabel}>TOP 3</Text>
             <View style={styles.podiumRow}>
               {topThree[1] && (
                 <View style={[styles.podiumColumn, { marginTop: 18 }]}>
-                  <View style={[styles.podiumAvatar, { backgroundColor: '#E5E8EC' }]}>
-                    <Text style={styles.podiumAvatarText}>
-                      {topThree[1].name
-                        .split(' ')
-                        .map((p) => p[0])
-                        .join('')}
-                    </Text>
-                  </View>
+                  <Avatar name={topThree[1].name} photoUrl={topThree[1].photoUrl} size={50} ring="story" />
                   <View style={styles.silverBadge}>
                     <Text style={styles.podiumRankBadgeText}>#2</Text>
                   </View>
@@ -621,26 +600,7 @@ export const ChallengesScreen = () => {
 
               {topThree[0] && (
                 <View style={[styles.podiumColumn, styles.podiumColumnGold]}>
-                  <View
-                    style={[
-                      styles.podiumAvatar,
-                      {
-                        width: 52,
-                        height: 52,
-                        borderRadius: 26,
-                        backgroundColor: '#F6E3B4',
-                        borderWidth: 2,
-                        borderColor: '#D4A843',
-                      },
-                    ]}
-                  >
-                    <Text style={[styles.podiumAvatarText, { color: '#5E4310' }]}>
-                      {topThree[0].name
-                        .split(' ')
-                        .map((p) => p[0])
-                        .join('')}
-                    </Text>
-                  </View>
+                  <Avatar name={topThree[0].name} photoUrl={topThree[0].photoUrl} size={62} ring="story" />
                   <View style={styles.goldBadge}>
                     <Text style={[styles.podiumRankBadgeText, { color: '#69490F' }]}>
                       #1
@@ -657,14 +617,7 @@ export const ChallengesScreen = () => {
 
               {topThree[2] && (
                 <View style={[styles.podiumColumn, { marginTop: 24 }]}>
-                  <View style={[styles.podiumAvatar, { backgroundColor: '#EFE0D1' }]}>
-                    <Text style={styles.podiumAvatarText}>
-                      {topThree[2].name
-                        .split(' ')
-                        .map((p) => p[0])
-                        .join('')}
-                    </Text>
-                  </View>
+                  <Avatar name={topThree[2].name} photoUrl={topThree[2].photoUrl} size={50} ring="story" />
                   <View style={styles.bronzeBadge}>
                     <Text style={styles.podiumRankBadgeText}>#3</Text>
                   </View>
@@ -680,28 +633,23 @@ export const ChallengesScreen = () => {
           </View>
         )}
 
-        {/* 5. Supportive Personal Progress Banner */}
         {currentUserEntry && (
           <View style={styles.yourRankCard}>
-            <Text style={styles.yourRankLabel}>YOUR DAILY STEP PROGRESS</Text>
+            <Text style={styles.yourRankLabel}>YOU TODAY</Text>
             <Text style={styles.yourRankMain}>
-              {currentUserEntry.liveSteps.toLocaleString()} /{' '}
-              {metrics.steps.goal.toLocaleString()} steps ({metrics.steps.percentage}%)
+              🚶 {currentUserEntry.liveSteps.toLocaleString()} / {metrics.steps.goal.toLocaleString()} ({metrics.steps.percentage}%)
             </Text>
-            <Text style={styles.yourRankDelta}>
-              Every walk or stretch adds up — move at a pace that feels comfortable for you.
-            </Text>
+            <Text style={styles.yourRankDelta}>Every step counts.</Text>
           </View>
         )}
 
-        {/* 6. Workspace Roster List */}
         <View style={styles.listCard}>
           <Text style={styles.sectionHeaderLabel}>
-            WORKSPACE PARTICIPANTS ({userProfile?.companyName || 'LOCAL WORKSPACE'})
+            EVERYONE · {userProfile?.companyName || 'MY TEAM'}
           </Text>
           {rankedList.length === 0 ? (
             <Text style={{ fontSize: 13, color: colors.textSecondary }}>
-              No participants in this workspace yet.
+              👥 Nobody here yet
             </Text>
           ) : (
             rankedList.map((row) => {
@@ -714,17 +662,10 @@ export const ChallengesScreen = () => {
                   <Text style={[styles.rankNumber, isMe && { color: colors.primary }]}>
                     #{row.rank}
                   </Text>
-                  <View style={styles.rankAvatar}>
-                    <Text style={styles.rankAvatarText}>
-                      {row.name
-                        .split(' ')
-                        .map((p) => p[0])
-                        .join('')}
-                    </Text>
-                  </View>
+                  <Avatar name={row.name} photoUrl={row.photoUrl} size={40} ring={isMe ? 'story' : 'none'} />
                   <View style={{ flex: 1 }}>
                     <Text style={styles.rankName}>
-                      {row.name} {isMe ? '(You)' : '· Demo'}
+                      {row.name} {isMe ? '(You)' : isCloudMode ? '' : '· Demo'}
                     </Text>
                     <Text style={styles.rankDept}>
                       {row.department} · {row.distanceKm} km · {row.activeCalories} kcal
@@ -743,7 +684,6 @@ export const ChallengesScreen = () => {
         </View>
       </ScrollView>
 
-      {/* Celebration Modal */}
       <Modal
         visible={winnerModalVisible}
         transparent
@@ -752,23 +692,15 @@ export const ChallengesScreen = () => {
       >
         <View style={styles.modalBackdrop}>
           <View style={styles.modalCard}>
-            <Text style={styles.winnerModalEyebrow}>TEAM WALKING SPRINT SUMMARY</Text>
+            <Text style={styles.winnerModalEyebrow}>👑 WINNER</Text>
             <Text style={styles.winnerModalTitle}>
               {walkingCompetition.winnerEmployeeName || leaderEntry?.name || 'Great Effort!'}
             </Text>
             <Text style={styles.winnerModalSub}>
-              Completed with{' '}
-              {(
-                walkingCompetition.winnerSteps ||
-                leaderEntry?.liveSteps ||
-                0
-              ).toLocaleString()}{' '}
-              steps logged!
+              🚶 {(walkingCompetition.winnerSteps || leaderEntry?.liveSteps || 0).toLocaleString()} steps
             </Text>
             <View style={styles.prizePillBox}>
-              <Text style={styles.prizePillText}>
-                Recognition: {walkingCompetition.prizeBadge}
-              </Text>
+              <Text style={styles.prizePillText}>🏅 {walkingCompetition.prizeBadge}</Text>
             </View>
             <TouchableOpacity
               style={styles.modalPrimaryBtn}
@@ -781,7 +713,6 @@ export const ChallengesScreen = () => {
         </View>
       </Modal>
 
-      {/* Edit Walking Challenge Modal */}
       <Modal
         visible={hrResetModalVisible}
         transparent
@@ -790,12 +721,9 @@ export const ChallengesScreen = () => {
       >
         <View style={styles.modalBackdrop}>
           <View style={styles.modalCard}>
-            <Text style={styles.winnerModalEyebrow}>TEAM SPRINT SETTINGS (LOCAL DEMO)</Text>
-            <Text style={[styles.winnerModalTitle, { fontSize: 18 }]}>
-              Edit Walking Challenge
-            </Text>
+            <Text style={[styles.winnerModalTitle, { fontSize: 18 }]}>Edit challenge</Text>
 
-            <Text style={styles.fieldLabel}>CHALLENGE TITLE</Text>
+            <Text style={styles.fieldLabel}>NAME</Text>
             <TextInput
               style={styles.input}
               value={compTitleInput}
@@ -803,7 +731,7 @@ export const ChallengesScreen = () => {
               accessibilityLabel="Challenge title"
             />
 
-            <Text style={styles.fieldLabel}>DURATION (HOURS)</Text>
+            <Text style={styles.fieldLabel}>⏱ HOURS</Text>
             <TextInput
               style={styles.input}
               value={compHoursInput}
@@ -812,7 +740,7 @@ export const ChallengesScreen = () => {
               accessibilityLabel="Duration in hours"
             />
 
-            <Text style={styles.fieldLabel}>RECOGNITION BADGE</Text>
+            <Text style={styles.fieldLabel}>🏅 BADGE</Text>
             <TextInput
               style={styles.input}
               value={compPrizeInput}
@@ -833,14 +761,13 @@ export const ChallengesScreen = () => {
                 onPress={handleResetTimer}
                 accessibilityRole="button"
               >
-                <Text style={styles.modalPrimaryBtnText}>Save Sprint</Text>
+                <Text style={styles.modalPrimaryBtnText}>Save</Text>
               </TouchableOpacity>
             </View>
           </View>
         </View>
       </Modal>
 
-      {/* Create Employee / Small-Team Challenge Modal */}
       <Modal
         visible={createChallengeModalVisible}
         transparent
@@ -849,22 +776,19 @@ export const ChallengesScreen = () => {
       >
         <View style={styles.modalBackdrop}>
           <View style={styles.modalCard}>
-            <Text style={styles.winnerModalEyebrow}>EMPLOYEE-CREATED CHALLENGE</Text>
-            <Text style={[styles.winnerModalTitle, { fontSize: 18 }]}>
-              Create Private or Team Challenge
-            </Text>
+            <Text style={[styles.winnerModalTitle, { fontSize: 18 }]}>New challenge</Text>
 
-            <Text style={styles.fieldLabel}>CHALLENGE TITLE</Text>
+            <Text style={styles.fieldLabel}>NAME</Text>
             <TextInput
               style={styles.input}
               value={newChgTitle}
               onChangeText={setNewChgTitle}
-              placeholder="e.g., Design Team Afternoon Stretch"
+              placeholder="e.g. Afternoon stretch"
               placeholderTextColor={colors.textMuted}
               accessibilityLabel="New challenge title"
             />
 
-            <Text style={styles.fieldLabel}>WELLNESS METRIC</Text>
+            <Text style={styles.fieldLabel}>TYPE</Text>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
               {['Active Minutes', 'Mindfulness', 'Hydration', 'Steps'].map((cat) => {
                 const active = newChgCategory === cat;
@@ -875,7 +799,7 @@ export const ChallengesScreen = () => {
                       minHeight: 40,
                       paddingHorizontal: 12,
                       borderRadius: 999,
-                      backgroundColor: active ? colors.primary : '#FAF9F5',
+                      backgroundColor: active ? colors.primary : '#F9F9FB',
                       borderWidth: 1,
                       borderColor: active ? colors.primary : colors.surfaceBorder,
                       justifyContent: 'center',
@@ -900,7 +824,7 @@ export const ChallengesScreen = () => {
                         color: active ? '#FFFFFF' : colors.textSecondary,
                       }}
                     >
-                      {cat}
+                      {{ 'Active Minutes': '⏱ Active', Mindfulness: '🧘 Calm', Hydration: '💧 Water', Steps: '🚶 Steps' }[cat] || cat}
                     </Text>
                   </TouchableOpacity>
                 );
@@ -909,7 +833,7 @@ export const ChallengesScreen = () => {
 
             <View style={{ flexDirection: 'row', gap: 8 }}>
               <View style={{ flex: 1 }}>
-                <Text style={styles.fieldLabel}>DAILY GOAL TARGET</Text>
+                <Text style={styles.fieldLabel}>🎯 DAILY GOAL</Text>
                 <TextInput
                   style={styles.input}
                   value={newChgTarget}
@@ -918,7 +842,7 @@ export const ChallengesScreen = () => {
                 />
               </View>
               <View style={{ flex: 1 }}>
-                <Text style={styles.fieldLabel}>DURATION (DAYS)</Text>
+                <Text style={styles.fieldLabel}>📅 DAYS</Text>
                 <TextInput
                   style={styles.input}
                   value={newChgDays}
@@ -928,11 +852,11 @@ export const ChallengesScreen = () => {
               </View>
             </View>
 
-            <Text style={styles.fieldLabel}>VISIBILITY SCOPE</Text>
+            <Text style={styles.fieldLabel}>WHO SEES IT</Text>
             <View style={{ flexDirection: 'row', gap: 8 }}>
               {[
-                { key: 'PRIVATE_SMALL_TEAM', label: 'Private Small-Team' },
-                { key: 'SHARED_TEAM', label: 'Workspace Shared' },
+                { key: 'PRIVATE_SMALL_TEAM', label: '🔒 Small team' },
+                { key: 'SHARED_TEAM', label: '🏢 Everyone' },
               ].map((sc) => {
                 const active = newChgScope === sc.key;
                 return (
@@ -942,7 +866,7 @@ export const ChallengesScreen = () => {
                       flex: 1,
                       minHeight: 42,
                       borderRadius: 10,
-                      backgroundColor: active ? '#DFECE2' : '#FAF9F5',
+                      backgroundColor: active ? '#E0D2F9' : '#F9F9FB',
                       borderWidth: 1,
                       borderColor: active ? colors.primary : colors.surfaceBorder,
                       alignItems: 'center',
@@ -1017,9 +941,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    backgroundColor: '#E3EFE0',
+    backgroundColor: '#E2D3FC',
     borderWidth: 1,
-    borderColor: '#C5DEC0',
+    borderColor: '#E0D0FB',
     paddingHorizontal: 14,
     paddingVertical: 10,
     borderRadius: 14,
@@ -1045,7 +969,7 @@ const styles = StyleSheet.create({
   },
   scopeToggleRow: {
     flexDirection: 'row',
-    backgroundColor: '#EFECE6',
+    backgroundColor: '#EBEBEF',
     borderRadius: 14,
     padding: 4,
     marginBottom: 14,
@@ -1074,7 +998,7 @@ const styles = StyleSheet.create({
     borderRadius: 24,
     padding: 18,
     borderWidth: 1,
-    borderColor: '#CBE0CF',
+    borderColor: '#E0D2F9',
     marginBottom: 16,
   },
   compTopRow: {
@@ -1198,7 +1122,7 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '700',
     letterSpacing: 0.8,
-    color: '#5C645E',
+    color: '#5E5E6B',
     marginBottom: 12,
   },
   podiumRow: {
@@ -1213,18 +1137,6 @@ const styles = StyleSheet.create({
   },
   podiumColumnGold: {
     marginBottom: 6,
-  },
-  podiumAvatar: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  podiumAvatarText: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: colors.textPrimary,
   },
   goldBadge: {
     backgroundColor: '#F6E3B4',
@@ -1267,11 +1179,11 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   yourRankCard: {
-    backgroundColor: '#EBF3EC',
+    backgroundColor: '#ECE3FB',
     borderRadius: 20,
     padding: 16,
     borderWidth: 1,
-    borderColor: '#CBE0CF',
+    borderColor: '#E0D2F9',
     marginBottom: 14,
   },
   yourRankLabel: {
@@ -1301,11 +1213,11 @@ const styles = StyleSheet.create({
     marginBottom: 14,
   },
   challengeCardItem: {
-    backgroundColor: '#FAF9F5',
+    backgroundColor: '#F9F9FB',
     borderRadius: 18,
     padding: 14,
     borderWidth: 1,
-    borderColor: '#ECE9E0',
+    borderColor: '#E6E6EB',
     marginBottom: 12,
   },
   challengeTopMetaRow: {
@@ -1315,7 +1227,7 @@ const styles = StyleSheet.create({
     marginBottom: 6,
   },
   categoryBadge: {
-    backgroundColor: '#DFECE2',
+    backgroundColor: '#E0D2F9',
     paddingHorizontal: 9,
     paddingVertical: 3,
     borderRadius: 999,
@@ -1363,7 +1275,7 @@ const styles = StyleSheet.create({
   },
   progressBarTrack: {
     height: 8,
-    backgroundColor: '#E5E1D8',
+    backgroundColor: '#DDDDE5',
     borderRadius: 4,
     overflow: 'hidden',
   },
@@ -1395,7 +1307,7 @@ const styles = StyleSheet.create({
   leaveChallengeBtn: {
     backgroundColor: '#FFFFFF',
     borderWidth: 1,
-    borderColor: '#D4CEC3',
+    borderColor: '#C8C8D4',
   },
   joinChallengeBtnText: {
     fontSize: 12.5,
@@ -1410,11 +1322,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingVertical: 11,
     borderBottomWidth: 1,
-    borderBottomColor: '#F2EFE9',
+    borderBottomColor: '#EEEEF2',
     gap: 10,
   },
   rankRowHighlight: {
-    backgroundColor: '#F4F8F4',
+    backgroundColor: '#F4F0FC',
     borderRadius: 14,
     paddingHorizontal: 10,
     borderBottomWidth: 0,
@@ -1425,19 +1337,6 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '700',
     color: colors.textSecondary,
-  },
-  rankAvatar: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: colors.sandAvatarBg,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  rankAvatarText: {
-    fontSize: 11.5,
-    fontWeight: '700',
-    color: colors.sandAvatarText,
   },
   rankName: {
     fontSize: 13.5,
@@ -1493,7 +1392,7 @@ const styles = StyleSheet.create({
     marginBottom: 14,
   },
   prizePillBox: {
-    backgroundColor: '#EBF3EC',
+    backgroundColor: '#ECE3FB',
     padding: 12,
     borderRadius: 14,
     alignItems: 'center',
@@ -1513,7 +1412,7 @@ const styles = StyleSheet.create({
     marginBottom: 5,
   },
   input: {
-    backgroundColor: '#FAF9F5',
+    backgroundColor: '#F9F9FB',
     borderWidth: 1,
     borderColor: colors.surfaceBorder,
     borderRadius: 12,
@@ -1538,7 +1437,7 @@ const styles = StyleSheet.create({
   modalSecondaryBtn: {
     flex: 1,
     minHeight: 48,
-    backgroundColor: '#EFECE6',
+    backgroundColor: '#EBEBEF',
     borderRadius: 14,
     alignItems: 'center',
     justifyContent: 'center',

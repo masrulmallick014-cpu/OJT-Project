@@ -1,152 +1,34 @@
-/**
- * Custom Expo Config Plugin for PulseCorp
- * Injects required Android Health Connect Permissions Rationale & Onboarding Intent Filters
- * inside MainActivity and creates the ViewPermissionUsageActivity alias required for Android 14+ Play Store compliance.
- */
+// Expo config plugin for the Android manifest.
+// Permissions and the Health Connect intent filters are already set in app.json.
+// This plugin only does the two things app.json can't:
+// 1. allowBackup="false", so health data on the phone isn't copied to cloud backups
+// 2. the ViewPermissionUsageActivity alias that Health Connect needs on Android 14+
 
-let withAndroidManifest;
-try {
-  withAndroidManifest = require('@expo/config-plugins').withAndroidManifest;
-} catch (e) {
-  withAndroidManifest = (config, fn) => config;
-}
+const { withAndroidManifest } = require('@expo/config-plugins');
 
-const withHealthConnectRationale = (config) => {
-  return withAndroidManifest(config, async (manifestConfig) => {
-    const androidManifest = manifestConfig.modResults;
-    if (!androidManifest || !androidManifest.manifest) {
-      return manifestConfig;
-    }
+const ALIAS_NAME = 'ViewPermissionUsageActivity';
 
-    const manifest = androidManifest.manifest;
-    const mainApplication = manifest.application?.[0];
+module.exports = function withHealthConnectRationale(config) {
+  return withAndroidManifest(config, (manifestConfig) => {
+    const app = manifestConfig.modResults?.manifest?.application?.[0];
+    if (!app) return manifestConfig;
 
-    if (!mainApplication) {
-      return manifestConfig;
-    }
+    app.$ = { ...app.$, 'android:allowBackup': 'false' };
 
-    // Enforce allowBackup="false" so sensitive local health metrics are not uploaded to unencrypted cloud backups
-    if (mainApplication.$) {
-      mainApplication.$['android:allowBackup'] = 'false';
-    }
-
-    if (!manifest['uses-permission']) {
-      manifest['uses-permission'] = [];
-    }
-
-    // Minimal required permissions only (removed unused READ_OXYGEN_SATURATION, SYSTEM_ALERT_WINDOW, and legacy external storage permissions)
-    const requiredPermissions = [
-      'android.permission.health.READ_STEPS',
-      'android.permission.health.READ_HEART_RATE',
-      'android.permission.health.READ_SLEEP',
-      'android.permission.health.READ_ACTIVE_CALORIES_BURNED',
-      'android.permission.ACTIVITY_RECOGNITION',
-    ];
-
-    requiredPermissions.forEach((permName) => {
-      const alreadyPresent = manifest['uses-permission'].some(
-        (p) => p.$?.['android:name'] === permName
-      );
-      if (!alreadyPresent) {
-        manifest['uses-permission'].push({
-          $: { 'android:name': permName },
-        });
-      }
-    });
-
-    const mainActivity = mainApplication.activity?.find(
-      (a) => a.$?.['android:name'] === '.MainActivity'
-    );
-
-    if (mainActivity) {
-      if (!mainActivity['intent-filter']) {
-        mainActivity['intent-filter'] = [];
-      }
-
-      const hasRationaleFilter = mainActivity['intent-filter'].some((filter) =>
-        filter.action?.some(
-          (act) => act.$?.['android:name'] === 'androidx.health.ACTION_SHOW_PERMISSIONS_RATIONALE'
-        )
-      );
-
-      if (!hasRationaleFilter) {
-        mainActivity['intent-filter'].push({
-          action: [
-            {
-              $: {
-                'android:name': 'androidx.health.ACTION_SHOW_PERMISSIONS_RATIONALE',
-              },
-            },
-          ],
-          category: [
-            {
-              $: {
-                'android:name': 'android.intent.category.DEFAULT',
-              },
-            },
-          ],
-        });
-      }
-
-      const hasOnboardingFilter = mainActivity['intent-filter'].some((filter) =>
-        filter.action?.some(
-          (act) => act.$?.['android:name'] === 'android.permission.health.START_ONBOARDING'
-        )
-      );
-
-      if (!hasOnboardingFilter) {
-        mainActivity['intent-filter'].push({
-          action: [
-            {
-              $: {
-                'android:name': 'android.permission.health.START_ONBOARDING',
-              },
-            },
-          ],
-          category: [
-            {
-              $: {
-                'android:name': 'android.intent.category.DEFAULT',
-              },
-            },
-          ],
-        });
-      }
-    }
-
-    if (!mainApplication['activity-alias']) {
-      mainApplication['activity-alias'] = [];
-    }
-
-    const aliasName = 'ViewPermissionUsageActivity';
-    const hasAlias = mainApplication['activity-alias'].some(
-      (alias) => alias.$?.['android:name'] === aliasName
-    );
-
+    app['activity-alias'] = app['activity-alias'] || [];
+    const hasAlias = app['activity-alias'].some((a) => a.$?.['android:name'] === ALIAS_NAME);
     if (!hasAlias) {
-      mainApplication['activity-alias'].push({
+      app['activity-alias'].push({
         $: {
-          'android:name': aliasName,
+          'android:name': ALIAS_NAME,
           'android:targetActivity': '.MainActivity',
           'android:permission': 'android.permission.START_VIEW_PERMISSION_USAGE',
           'android:exported': 'true',
         },
         'intent-filter': [
           {
-            action: [
-              {
-                $: {
-                  'android:name': 'android.intent.action.VIEW_PERMISSION_USAGE',
-                },
-              },
-            ],
-            category: [
-              {
-                $: {
-                  'android:name': 'android.intent.category.HEALTH_PERMISSIONS',
-                },
-              },
-            ],
+            action: [{ $: { 'android:name': 'android.intent.action.VIEW_PERMISSION_USAGE' } }],
+            category: [{ $: { 'android:name': 'android.intent.category.HEALTH_PERMISSIONS' } }],
           },
         ],
       });
@@ -155,5 +37,3 @@ const withHealthConnectRationale = (config) => {
     return manifestConfig;
   });
 };
-
-module.exports = withHealthConnectRationale;

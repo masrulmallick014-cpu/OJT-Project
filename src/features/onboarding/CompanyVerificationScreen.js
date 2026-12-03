@@ -123,7 +123,7 @@ export const CompanyVerificationScreen = () => {
       } else {
         await triggerHapticNotification();
         setStatusNotice(
-          'ID photo saved locally and marked "Under Review". Real verification requires HR review.',
+          'ID photo saved. Waiting for HR.',
         );
       }
     } catch (err) {
@@ -136,7 +136,7 @@ export const CompanyVerificationScreen = () => {
   const handleContinueToApp = async () => {
     setErrorMessage(null);
     if (!userProfile?.companyId) {
-      setErrorMessage('Please select or register your company workspace before continuing.');
+      setErrorMessage('Pick your company first.');
       return;
     }
     await triggerHapticNotification();
@@ -148,12 +148,12 @@ export const CompanyVerificationScreen = () => {
   const isUnderReview = currentStatus === 'UNDER_REVIEW';
 
   const statusLabel = isVerified
-    ? 'Verified by HR'
+    ? '✓ Verified'
     : isUnderReview
-      ? 'Submitted · Pending HR Review'
+      ? '🕒 Waiting for HR'
       : currentStatus === 'REJECTED'
-        ? 'Upload needs attention'
-        : 'Optional ID upload not submitted yet';
+        ? '⚠️ Try again'
+        : 'Not added (optional)';
 
   return (
     <ScrollView
@@ -164,18 +164,13 @@ export const CompanyVerificationScreen = () => {
     >
       <View style={styles.stepPill}>
         <Text style={styles.stepPillText}>
-          STEP 3 OF 3 · COMPANY WORKSPACE &amp; ID UPLOAD
+          STEP 3 OF 3 · COMPANY
         </Text>
       </View>
 
-      <Text style={styles.title}>Join your company workspace</Text>
-      <Text style={styles.subtitle}>
-        Choose or create your company workspace to see team challenges. You can optionally
-        upload a photo of your company ID card for HR review, or skip the upload and enter the
-        app right away.
-      </Text>
+      <Text style={styles.title}>Join your company</Text>
+      <Text style={styles.subtitle}>🏢 Pick your company. 🪪 ID photo is optional.</Text>
 
-      {/* Honest Verification Status Banner */}
       <View
         style={[
           styles.statusBanner,
@@ -189,22 +184,21 @@ export const CompanyVerificationScreen = () => {
         <Icon
           name={isVerified ? 'check' : 'info'}
           size={18}
-          color={isVerified ? '#1E3A2F' : currentStatus === 'REJECTED' ? '#9E3333' : '#7A5C43'}
+          color={isVerified ? '#3C1B74' : currentStatus === 'REJECTED' ? '#9E3333' : '#AD1F53'}
         />
         <View style={{ flex: 1 }}>
-          <Text style={styles.statusBannerTitle}>ID Status: {statusLabel}</Text>
+          <Text style={styles.statusBannerTitle}>🪪 {statusLabel}</Text>
           <Text style={styles.statusBannerSub}>
             {userProfile?.companyName
-              ? `Workspace: ${userProfile.companyName}`
-              : 'Select or register a company below'}
+              ? `🏢 ${userProfile.companyName}`
+              : 'Pick a company below'}
           </Text>
         </View>
       </View>
 
-      {/* Section 1: Select or Register Company */}
       <View style={styles.card}>
         <View style={styles.sectionHeaderRow}>
-          <Text style={styles.sectionTitle}>1. Select or Register Company</Text>
+          <Text style={styles.sectionTitle}>1. 🏢 Company</Text>
           <TouchableOpacity
             onPress={() => setShowRegisterForm((prev) => !prev)}
             style={styles.toggleBtn}
@@ -214,7 +208,7 @@ export const CompanyVerificationScreen = () => {
             }
           >
             <Text style={styles.toggleBtnText}>
-              {showRegisterForm ? 'Search Existing' : '+ New Company'}
+              {showRegisterForm ? '🔍 Search' : '+ New Company'}
             </Text>
           </TouchableOpacity>
         </View>
@@ -223,7 +217,7 @@ export const CompanyVerificationScreen = () => {
           <>
             <TextInput
               style={styles.input}
-              placeholder="Search companies on this device..."
+              placeholder="🔍 Search companies"
               placeholderTextColor="#7A7F7A"
               value={searchQuery}
               onChangeText={setSearchQuery}
@@ -232,8 +226,7 @@ export const CompanyVerificationScreen = () => {
             {filteredCompanies.length === 0 ? (
               <View style={styles.emptyBox}>
                 <Text style={styles.emptyBoxText}>
-                  No companies saved on this device yet. Tap "+ New Company" above to add your
-                  workplace.
+                  No companies yet. Tap "+ New Company".
                 </Text>
               </View>
             ) : (
@@ -315,21 +308,16 @@ export const CompanyVerificationScreen = () => {
               accessibilityLabel="Register and select company"
             >
               <Text style={styles.secondaryActionBtnText}>
-                Save &amp; Select Company
+                Save
               </Text>
             </TouchableOpacity>
           </View>
         )}
       </View>
 
-      {/* Section 2: Honest Optional ID Card Upload for HR Review */}
       <View style={styles.card}>
-        <Text style={styles.sectionTitle}>2. Upload Company ID Card (Optional)</Text>
-        <Text style={styles.sectionSub}>
-          Upload a photo of your company ID card to save it locally for HR review. Note: This
-          prototype checks image dimensions locally and marks your submission as "Pending HR
-          Review" — it does not run cloud AI verification.
-        </Text>
+        <Text style={styles.sectionTitle}>2. 🪪 Work ID (optional)</Text>
+        <Text style={styles.sectionSub}>Add a photo. HR checks it by hand.</Text>
 
         <View style={styles.pickerRow}>
           <TouchableOpacity
@@ -430,7 +418,6 @@ export const CompanyVerificationScreen = () => {
         )}
       </View>
 
-      {/* Primary CTA: Enter PulseCorp Workspace */}
       <TouchableOpacity
         style={[
           styles.primaryEnterBtn,
@@ -464,7 +451,7 @@ const styles = StyleSheet.create({
   },
   stepPill: {
     alignSelf: 'flex-start',
-    backgroundColor: '#DFECE2',
+    backgroundColor: '#E0D2F9',
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 999,
@@ -500,11 +487,11 @@ const styles = StyleSheet.create({
   },
   statusBannerPending: {
     backgroundColor: '#F5EBE1',
-    borderColor: '#D5C3B0',
+    borderColor: '#F8AAC1',
   },
   statusBannerVerified: {
-    backgroundColor: '#DFECE2',
-    borderColor: '#9DC4A5',
+    backgroundColor: '#E0D2F9',
+    borderColor: '#E0D2F9',
   },
   statusBannerRejected: {
     backgroundColor: '#FCE8E8',
@@ -525,7 +512,7 @@ const styles = StyleSheet.create({
     borderRadius: 20,
     padding: 18,
     borderWidth: 1,
-    borderColor: '#EFECE6',
+    borderColor: '#EBEBEF',
     marginBottom: 14,
   },
   sectionHeaderRow: {
@@ -548,7 +535,7 @@ const styles = StyleSheet.create({
   },
   toggleBtn: {
     minHeight: 40,
-    backgroundColor: '#DFECE2',
+    backgroundColor: '#E0D2F9',
     paddingHorizontal: 12,
     paddingVertical: 8,
     borderRadius: 999,
@@ -562,16 +549,16 @@ const styles = StyleSheet.create({
   fieldLabel: {
     fontSize: 11,
     fontWeight: '700',
-    color: '#5C645E',
+    color: '#5E5E6B',
     letterSpacing: 0.6,
     marginBottom: 5,
     marginTop: 8,
   },
   input: {
     minHeight: 48,
-    backgroundColor: '#FAF9F5',
+    backgroundColor: '#F9F9FB',
     borderWidth: 1,
-    borderColor: '#D8D4CA',
+    borderColor: '#CECED9',
     borderRadius: 12,
     paddingHorizontal: 13,
     paddingVertical: 10,
@@ -580,7 +567,7 @@ const styles = StyleSheet.create({
   },
   emptyBox: {
     padding: 14,
-    backgroundColor: '#FAF9F5',
+    backgroundColor: '#F9F9FB',
     borderRadius: 12,
     marginTop: 10,
   },
@@ -600,12 +587,12 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     padding: 12,
     borderRadius: 14,
-    backgroundColor: '#FAF9F5',
+    backgroundColor: '#F9F9FB',
     borderWidth: 1,
-    borderColor: '#D8D4CA',
+    borderColor: '#CECED9',
   },
   companyItemSelected: {
-    backgroundColor: '#EBF3EC',
+    backgroundColor: '#ECE3FB',
     borderColor: colors.primary,
   },
   companyName: {
@@ -622,7 +609,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 999,
-    backgroundColor: '#EFECE6',
+    backgroundColor: '#EBEBEF',
   },
   selectBadgeActive: {
     backgroundColor: colors.primary,
@@ -660,9 +647,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
-    backgroundColor: '#EBF3EC',
+    backgroundColor: '#ECE3FB',
     borderWidth: 1,
-    borderColor: '#C5DEC0',
+    borderColor: '#E0D0FB',
     paddingVertical: 12,
     borderRadius: 12,
   },
@@ -675,18 +662,18 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
-    backgroundColor: '#FAF9F5',
+    backgroundColor: '#F9F9FB',
     padding: 10,
     borderRadius: 14,
     borderWidth: 1,
-    borderColor: '#D8D4CA',
+    borderColor: '#CECED9',
     marginTop: 12,
   },
   previewImage: {
     width: 68,
     height: 48,
     borderRadius: 8,
-    backgroundColor: '#EFECE6',
+    backgroundColor: '#EBEBEF',
   },
   previewMeta: {
     flex: 1,
@@ -707,7 +694,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
-    backgroundColor: '#EBF3EC',
+    backgroundColor: '#ECE3FB',
     borderWidth: 1,
     borderColor: colors.primary,
     borderRadius: 12,
@@ -723,9 +710,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    backgroundColor: '#EBF3EC',
+    backgroundColor: '#ECE3FB',
     borderWidth: 1,
-    borderColor: '#9DC4A5',
+    borderColor: '#E0D2F9',
     padding: 12,
     borderRadius: 10,
     marginTop: 12,
@@ -740,7 +727,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    backgroundColor: '#EBF3EC',
+    backgroundColor: '#ECE3FB',
     padding: 12,
     borderRadius: 10,
     marginTop: 12,
